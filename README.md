@@ -14,6 +14,4 @@ Adatbázis inicializálás és Modell tanítás (Kötelező)Mielőtt elindítan�
 Bash
 python bajnok_tanito.py
 
-💻 Az Alkalmazás Futtatása
-Miután a bajnok_tanito.py sikeresen lefutott és létrehozta a fájlokat, az alkalmazás azonnal indítható:Bashstreamlit run app.py
-Az oldal ezt követően 0.5 másodperc alatt betölt, mivel a modellek futásidőben közvetlenül a lemezről, kész bináris fájlokból regisztrálódnak a memóriába, elkerülve a felesleges újra-tanítási folyamatokat.📊 Alkalmazott MódszertanA mérkőzések modellezése 13 egyedileg generált mutató (Feature) alapján történik:Támadó forma: Gördülő lőtt gólok és Expected Goals (xG) mutatók.Védelmi mutatók: Gördülő kapott gólok és ellenfél xG adatai.Fegyelmi adatok: Sárga és piros lapok hatásai.Matematikai háttér: Poisson-eloszlás alapú várható pontszámok ($xPts$) és csapatok aktuális Elo-számai.
+
