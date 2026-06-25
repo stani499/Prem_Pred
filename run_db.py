@@ -13,3 +13,4 @@ print("2. xG adatok letöltése és párosítása az Understat-ról...")
 db.update_all_xg()
 
 print("--- Folyamat befejezve! ---")
+
