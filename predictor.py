@@ -2,14 +2,14 @@ import datetime
 from models.poisson import PoissonModel
 from models.logistic import LogisticModel 
 from models.elo import EloManager
-from models.xgboost import XGBoostModel # ÚJ IMPORT
+from models.xgboost import XGBoostModel 
 
 class PredictionEngine:
     def __init__(self, db):
         self.db = db
         self.poisson = PoissonModel(db)
         self.logistic = LogisticModel(db)
-        self.xgb = XGBoostModel(db) # XGBoost példányosítása
+        self.xgb = XGBoostModel(db) 
 
         self.elo = EloManager(db)
 
