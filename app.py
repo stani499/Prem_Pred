@@ -1,1551 +1,941 @@
-import streamlit as st
+"""
+app.py  –  Premier League Predikciós Rendszer
+"""
+import os, json, datetime
 import pandas as pd
-import base64
-import datetime
 import plotly.express as px
-import plotly.graph_objects as go
-import json
-import os
+import streamlit as st
+
 from database import DataLayer
 from predictor import PredictionEngine
-
-# ════════════════════════════════════════════════════════════
-#  ALAPBEÁLLÍTÁSOK
-# ════════════════════════════════════════════════════════════
-st.set_page_config(
-    page_title="Premier League · Predikciós Rendszer",
-    page_icon="⚽",
-    layout="wide",
-    initial_sidebar_state="collapsed"   # <- becsukva indul, a beépített nyíllal nyitható
+from view.ui_components import (
+    inject_css, file_to_b64, logo_b64, logo_img_tag,
+    render_header, render_sidebar_profile, render_profile_card,
+    render_stat_cards, render_match_card,
+    render_extended_markets, render_fixtures_grouped,
+    render_standings_table, render_tipping_match_card,
 )
 
 # ════════════════════════════════════════════════════════════
-#  CSAPATLOGÓ LEKÉPZÉS
+#  KONFIGURÁCIÓ
 # ════════════════════════════════════════════════════════════
-TEAM_LOGO_FILES = {
-    'Arsenal':          'arsenal.football-logos.cc.png',
-    'Aston Villa':      'aston-villa.football-logos.cc.png',
-    'Bournemouth':      'bournemouth.football-logos.cc.png',
-    'Brentford':        'brentford.football-logos.cc.png',
-    'Brighton':         'brighton.football-logos.cc.png',
-    'Chelsea':          'chelsea.football-logos.cc.png',
-    'Crystal Palace':   'crystal-palace.football-logos.cc.png',
-    'Everton':          'everton.football-logos.cc.png',
-    'Fulham':           'fulham.football-logos.cc.png',
-    'Ipswich':          'ipswich-town.football-logos.cc.png',
-    'Leicester':        'leicester-city.football-logos.cc.png',
-    'Liverpool':        'liverpool.football-logos.cc.png',
-    'Luton':            'luton-town.football-logos.cc.png',
-    'Man City':         'manchester-city.football-logos.cc.png',
-    'Man United':       'manchester-united.football-logos.cc.png',
-    'Newcastle':        'newcastle-united.football-logos.cc.png',
-    "Nott'm Forest":    'nottingham-forest.football-logos.cc.png',
-    'Southampton':      'southampton.football-logos.cc.png',
-    'Sunderland':       'sunderland.football-logos.cc.png',
-    'Tottenham':        'tottenham-hotspur.football-logos.cc.png',
-    'West Ham':         'west-ham-united.football-logos.cc.png',
-    'Wolves':           'wolverhampton-wanderers.football-logos.cc.png',
-    'Burnley':          'burnley.football-logos.cc.png',
-    'Leeds':            'leeds-united.football-logos.cc.png',
-    'Norwich':          'norwich-city.football-logos.cc.png',
-    'Sheffield United': 'sheffield-united.football-logos.cc.png',
-    'Watford':          'watford.football-logos.cc.png',
-    'West Brom':        'west-bromwich-albion.png',
-}
-
-LOGO_FOLDER = "kepek/csapatkepek/64x64"
-
-def get_team_logo_b64(team_name):
-    filename = TEAM_LOGO_FILES.get(team_name, '')
-    if not filename:
-        return ''
-    path = os.path.join(LOGO_FOLDER, filename)
-    return get_base64(path)
-
-def team_logo_html(team_name, size=40):
-    b64 = get_team_logo_b64(team_name)
-    if b64:
-        return (f'<img src="data:image/png;base64,{b64}" '
-                f'style="width:{size}px;height:{size}px;object-fit:contain;'
-                f'vertical-align:middle;margin-right:8px;">')
-    return f'<span style="font-size:{size//2}px;margin-right:6px;">⚽</span>'
-
-# ════════════════════════════════════════════════════════════
-#  DESIGN – CSS injektálás
-# ════════════════════════════════════════════════════════════
-def get_base64(file_path):
-    try:
-        with open(file_path, "rb") as f:
-            return base64.b64encode(f.read()).decode()
-    except:
-        return ""
-
-def inject_css(bg_path="kepek/gyep.jpg"):
-    bg = get_base64(bg_path)
-    bg_style = f"""
-        background: linear-gradient(rgba(8,6,18,0.88), rgba(8,6,18,0.95)),
-                    url("data:image/jpg;base64,{bg}");
-        background-size: cover;
-        background-attachment: fixed;
-    """ if bg else "background: #08060f;"
-
-    st.markdown(f"""
-    <style>
-    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap');
-
-    .stApp {{
-        {bg_style}
-        color: #e8e4f0;
-        font-family: 'Inter', sans-serif;
-    }}
-    * {{ box-sizing: border-box; }}
-
-    /* ── SIDEBAR ──
-       NEM kényszerítjük nyitva: a beépített Streamlit nyitó/csukó nyíl
-       (collapsedControl) látható marad, így a user bármikor ki/be tudja
-       nyitni. Csak a stílusát igazítjuk a témához. */
-    [data-testid="stSidebar"] {{
-        background: rgba(12, 9, 28, 0.97) !important;
-        border-right: 1px solid rgba(120,80,220,0.18) !important;
-    }}
-    [data-testid="collapsedControl"] {{
-        color: #c8b8ff !important;
-    }}
-    [data-testid="stSidebar"] .stSelectbox label,
-    [data-testid="stSidebar"] .stRadio label,
-    [data-testid="stSidebar"] p,
-    [data-testid="stSidebar"] span {{ color: #c8bfe8 !important; }}
-
-    /* ── TABS ── */
-    .stTabs [data-baseweb="tab-list"] {{
-        background: rgba(22,16,45,0.7);
-        border-radius: 14px;
-        padding: 4px;
-        border: 1px solid rgba(120,80,220,0.2);
-        gap: 4px;
-    }}
-    .stTabs [data-baseweb="tab"] {{
-        background: transparent;
-        border-radius: 10px;
-        color: #9988bb;
-        font-weight: 600;
-        font-size: 14px;
-        padding: 8px 20px;
-        border: none;
-    }}
-    .stTabs [aria-selected="true"] {{
-        background: linear-gradient(135deg, #6c3fc5, #4a2a9e) !important;
-        color: #ffffff !important;
-        box-shadow: 0 2px 12px rgba(108,63,197,0.4);
-    }}
-
-    /* ── BUTTONS ── */
-    .stButton > button {{
-        background: linear-gradient(135deg, #6c3fc5 0%, #9b59f5 100%);
-        color: white;
-        border: none;
-        border-radius: 12px;
-        font-weight: 700;
-        font-size: 15px;
-        padding: 12px 28px;
-        transition: all 0.2s ease;
-        width: 100%;
-        letter-spacing: 0.3px;
-    }}
-    .stButton > button:hover {{
-        transform: translateY(-2px);
-        box-shadow: 0 8px 24px rgba(108,63,197,0.55);
-        background: linear-gradient(135deg, #7c4fd5 0%, #ab69ff 100%);
-    }}
-    .stButton > button:active {{
-        transform: translateY(0px);
-    }}
-
-    .stFormSubmitButton > button {{
-        background: linear-gradient(135deg, #00b894 0%, #00cec9 100%) !important;
-        color: white !important;
-        border: none !important;
-        border-radius: 12px !important;
-        font-weight: 700 !important;
-        padding: 12px 28px !important;
-        width: 100% !important;
-        font-size: 15px !important;
-    }}
-    .stFormSubmitButton > button:hover {{
-        transform: translateY(-2px);
-        box-shadow: 0 8px 24px rgba(0,184,148,0.45) !important;
-    }}
-
-    .stSelectbox [data-baseweb="select"] > div,
-    .stTextInput > div > div > input {{
-        background: rgba(22,16,45,0.8) !important;
-        border: 1px solid rgba(120,80,220,0.3) !important;
-        border-radius: 10px !important;
-        color: #e8e4f0 !important;
-    }}
-
-    div[data-testid="stMetric"] {{
-        background: rgba(22,16,45,0.75) !important;
-        backdrop-filter: blur(20px);
-        border: 1px solid rgba(108,63,197,0.3);
-        padding: 20px 24px;
-        border-radius: 16px;
-        transition: border-color 0.2s;
-    }}
-    div[data-testid="stMetric"]:hover {{
-        border-color: rgba(108,63,197,0.6);
-    }}
-    div[data-testid="stMetricLabel"] {{ color: #9988bb !important; font-size: 12px !important; text-transform: uppercase; letter-spacing: 1px; }}
-    div[data-testid="stMetricValue"] {{ color: #ffffff !important; font-family: 'Space Grotesk', sans-serif; font-size: 28px !important; }}
-
-    .stDataFrame {{ border-radius: 14px; overflow: hidden; }}
-    [data-testid="stDataFrameResizable"] {{
-        background: rgba(14,10,32,0.85) !important;
-        border: 1px solid rgba(108,63,197,0.25) !important;
-        border-radius: 14px !important;
-    }}
-
-    hr {{ border-color: rgba(108,63,197,0.2) !important; margin: 16px 0; }}
-
-    details {{
-        background: rgba(14,10,32,0.7) !important;
-        border: 1px solid rgba(120,80,220,0.2) !important;
-        border-radius: 12px !important;
-    }}
-
-    .stAlert {{
-        border-radius: 12px !important;
-        border: none !important;
-    }}
-
-    /* ═══════════════════════════════
-       CUSTOM COMPONENT CLASSES
-    ═══════════════════════════════ */
-
-    .pl-header {{
-        background: linear-gradient(135deg, #1a0f3a 0%, #0d0920 50%, #120830 100%);
-        border: 1px solid rgba(108,63,197,0.35);
-        border-radius: 20px;
-        padding: 28px 36px;
-        display: flex;
-        align-items: center;
-        gap: 24px;
-        margin-bottom: 8px;
-        position: relative;
-        overflow: hidden;
-    }}
-    .pl-header::before {{
-        content: '';
-        position: absolute;
-        top: -40px; right: -40px;
-        width: 400px; height: 400px;
-        background: radial-gradient(circle, rgba(108,63,197,0.25) 0%, transparent 70%);
-        pointer-events: none;
-    }}
-    .pl-header-text h1 {{
-        font-family: 'Space Grotesk', sans-serif;
-        font-size: 28px;
-        font-weight: 700;
-        color: #ffffff;
-        margin: 0 0 4px 0;
-        line-height: 1.1;
-    }}
-    .pl-header-text p {{
-        color: #9b59f5;
-        font-size: 13px;
-        font-weight: 600;
-        letter-spacing: 1.5px;
-        text-transform: uppercase;
-        margin: 0;
-    }}
-
-    .profile-card {{
-        background: linear-gradient(160deg, #1f1540 0%, #130d2a 100%);
-        border: 1px solid rgba(108,63,197,0.4);
-        border-radius: 20px;
-        padding: 28px 24px;
-        text-align: center;
-        position: relative;
-        overflow: hidden;
-    }}
-    .profile-card::after {{
-        content: '';
-        position: absolute;
-        bottom: -20px; right: -20px;
-        width: 100px; height: 100px;
-        background: radial-gradient(circle, rgba(155,89,245,0.15) 0%, transparent 70%);
-    }}
-    .profile-avatar {{
-        width: 72px; height: 72px;
-        border-radius: 50%;
-        background: linear-gradient(135deg, #6c3fc5, #9b59f5);
-        display: flex; align-items: center; justify-content: center;
-        font-size: 30px;
-        margin: 0 auto 14px;
-        border: 3px solid rgba(155,89,245,0.5);
-        box-shadow: 0 0 20px rgba(108,63,197,0.4);
-    }}
-    .profile-name {{
-        font-family: 'Space Grotesk', sans-serif;
-        font-size: 20px;
-        font-weight: 700;
-        color: #fff;
-        margin: 0 0 4px;
-    }}
-    .badge-analyst {{
-        display: inline-block;
-        background: linear-gradient(135deg, #f39c12, #e67e22);
-        color: #000;
-        padding: 2px 10px;
-        border-radius: 20px;
-        font-size: 11px;
-        font-weight: 800;
-        letter-spacing: 0.5px;
-        margin-bottom: 16px;
-        text-transform: uppercase;
-    }}
-    .level-label {{
-        font-size: 12px;
-        color: #9988bb;
-        text-transform: uppercase;
-        letter-spacing: 1px;
-        margin-bottom: 4px;
-    }}
-    .level-value {{
-        font-family: 'Space Grotesk', sans-serif;
-        font-size: 22px;
-        font-weight: 700;
-        color: #fff;
-        margin-bottom: 8px;
-    }}
-    .xp-bar-bg {{
-        background: rgba(108,63,197,0.2);
-        border-radius: 6px;
-        height: 8px;
-        width: 100%;
-        margin-bottom: 6px;
-    }}
-    .xp-bar-fill {{
-        background: linear-gradient(90deg, #6c3fc5, #9b59f5);
-        border-radius: 6px;
-        height: 8px;
-        transition: width 0.5s ease;
-    }}
-    .xp-text {{
-        font-size: 12px;
-        color: #9b59f5;
-        font-weight: 600;
-    }}
-
-    .stat-card {{
-        background: rgba(22,16,45,0.8);
-        border: 1px solid rgba(108,63,197,0.25);
-        border-radius: 16px;
-        padding: 18px 14px;
-        text-align: center;
-        transition: all 0.2s;
-        height: 100%;
-    }}
-    .stat-card:hover {{
-        border-color: rgba(108,63,197,0.55);
-        transform: translateY(-2px);
-    }}
-    .stat-label {{
-        font-size: 11px;
-        color: #7766aa;
-        text-transform: uppercase;
-        letter-spacing: 1px;
-        margin-bottom: 6px;
-    }}
-    .stat-value {{
-        font-family: 'Space Grotesk', sans-serif;
-        font-size: 26px;
-        font-weight: 700;
-        margin-bottom: 4px;
-    }}
-    .stat-sub {{
-        font-size: 11px;
-        color: #665599;
-    }}
-
-    .match-card {{
-        background: linear-gradient(160deg, #1a1035 0%, #110c28 100%);
-        border: 1px solid rgba(108,63,197,0.3);
-        border-radius: 20px;
-        padding: 28px;
-        margin-bottom: 20px;
-    }}
-
-    .match-vs-row {{
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 20px;
-        margin: 20px 0;
-    }}
-    .team-name-big {{
-        font-family: 'Space Grotesk', sans-serif;
-        font-size: 22px;
-        font-weight: 700;
-        color: #fff;
-        text-align: center;
-        flex: 1;
-    }}
-    .vs-badge {{
-        background: rgba(108,63,197,0.3);
-        border: 1px solid rgba(108,63,197,0.4);
-        border-radius: 10px;
-        padding: 6px 14px;
-        font-size: 14px;
-        font-weight: 700;
-        color: #9b59f5;
-    }}
-
-    .tip-section {{
-        background: rgba(14,10,32,0.55);
-        border: 1px solid rgba(108,63,197,0.25);
-        border-radius: 16px;
-        padding: 22px 24px;
-        margin-top: 16px;
-    }}
-    .section-title {{
-        font-family: 'Space Grotesk', sans-serif;
-        font-size: 16px;
-        font-weight: 700;
-        color: #c8b8ff;
-        margin-bottom: 14px;
-        display: flex;
-        align-items: center;
-        gap: 8px;
-    }}
-    .info-box {{
-        background: rgba(108,63,197,0.1);
-        border: 1px solid rgba(108,63,197,0.3);
-        border-radius: 12px;
-        padding: 14px 18px;
-        color: #c8b8ff;
-        font-size: 13px;
-        margin-top: 14px;
-    }}
-    .vs-computer-box {{
-        background: rgba(255,255,255,0.04);
-        border: 1px dashed rgba(108,63,197,0.4);
-        border-radius: 12px;
-        padding: 12px 16px;
-        font-size: 13px;
-        color: #c8b8ff;
-        margin-top: 10px;
-        display: flex;
-        align-items: center;
-        gap: 8px;
-    }}
-
-    .history-header {{
-        font-family: 'Space Grotesk', sans-serif;
-        font-size: 22px;
-        font-weight: 700;
-        color: #fff;
-        margin-bottom: 6px;
-    }}
-    .history-sub {{
-        color: #7766aa;
-        font-size: 14px;
-        margin-bottom: 20px;
-    }}
-
-    .standings-wrap {{
-        position: relative;
-        border-radius: 20px;
-        overflow: hidden;
-        border: 1px solid rgba(108,63,197,0.3);
-    }}
-    .standings-bg {{
-        position: absolute; inset: 0;
-        background-image: url('https://img.freepik.com/premium-photo/football-stadium-night-lights-green-field-fog-purple-flare_485374-16350.jpg');
-        background-size: cover;
-        background-position: center;
-        filter: blur(6px) brightness(0.25);
-        z-index: 1;
-    }}
-    .standings-overlay {{
-        position: absolute; inset: 0;
-        background: linear-gradient(135deg, rgba(30,0,90,0.55), rgba(0,10,40,0.75));
-        z-index: 2;
-    }}
-    .standings-content {{
-        position: relative;
-        z-index: 3;
-        padding: 24px;
-        overflow-x: auto;
-    }}
-
-    .fixtures-header {{
-        font-family: 'Space Grotesk', sans-serif;
-        font-size: 22px;
-        font-weight: 700;
-        color: #fff;
-        margin-bottom: 4px;
-    }}
-    .fixtures-sub {{
-        color: #7766aa;
-        font-size: 13px;
-        margin-bottom: 20px;
-    }}
-    .fixture-day-label {{
-        font-family: 'Space Grotesk', sans-serif;
-        font-size: 13px;
-        font-weight: 700;
-        color: #9b59f5;
-        text-transform: uppercase;
-        letter-spacing: 2px;
-        padding: 6px 0 8px;
-        border-bottom: 1px solid rgba(108,63,197,0.2);
-        margin-bottom: 10px;
-        margin-top: 18px;
-    }}
-    .fixture-row {{
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        background: rgba(22,16,45,0.7);
-        border: 1px solid rgba(108,63,197,0.18);
-        border-radius: 14px;
-        padding: 14px 18px;
-        margin-bottom: 8px;
-        transition: border-color 0.2s, transform 0.15s;
-    }}
-    .fixture-row:hover {{
-        border-color: rgba(108,63,197,0.5);
-        transform: translateY(-1px);
-    }}
-    .fixture-team-block {{
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        flex: 1;
-    }}
-    .fixture-team-name {{
-        font-family: 'Space Grotesk', sans-serif;
-        font-weight: 600;
-        font-size: 15px;
-        color: #fff;
-    }}
-    .fixture-score {{
-        font-family: 'Space Grotesk', sans-serif;
-        font-size: 20px;
-        font-weight: 700;
-        color: #fff;
-        min-width: 70px;
-        text-align: center;
-    }}
-    .fixture-score-dash {{
-        font-size: 14px;
-        color: #7766aa;
-        font-weight: 400;
-    }}
-    .fixture-badge-played {{
-        background: rgba(46,204,113,0.15);
-        border: 1px solid rgba(46,204,113,0.3);
-        color: #2ecc71;
-        border-radius: 8px;
-        padding: 3px 10px;
-        font-size: 11px;
-        font-weight: 700;
-        letter-spacing: 0.5px;
-    }}
-    .fixture-badge-upcoming {{
-        background: rgba(108,63,197,0.15);
-        border: 1px solid rgba(108,63,197,0.3);
-        color: #9b59f5;
-        border-radius: 8px;
-        padding: 3px 10px;
-        font-size: 11px;
-        font-weight: 700;
-    }}
-    .refresh-info {{
-        font-size: 12px;
-        color: #554488;
-        margin-top: 6px;
-        margin-bottom: 14px;
-    }}
-    .no-fixtures {{
-        text-align: center;
-        padding: 48px 0;
-        color: #7766aa;
-        font-size: 15px;
-    }}
-
-    .stRadio > div {{ gap: 8px !important; }}
-    .stRadio [data-testid="stMarkdownContainer"] p {{ color: #c8b8ff !important; }}
-
-    ::-webkit-scrollbar {{ width: 6px; height: 6px; }}
-    ::-webkit-scrollbar-track {{ background: rgba(14,10,32,0.4); }}
-    ::-webkit-scrollbar-thumb {{ background: rgba(108,63,197,0.5); border-radius: 3px; }}
-
-    #MainMenu, footer, header {{ visibility: hidden; }}
-    </style>
-    """, unsafe_allow_html=True)
-
+st.set_page_config(page_title="Premier League · Predikciós Rendszer", page_icon="⚽",
+                   layout="wide", initial_sidebar_state="collapsed")
 inject_css()
 
-# ════════════════════════════════════════════════════════════
-#  FIXTURES BETÖLTÉS / IMPORTÁLÁS
-#  A meccsnaptár MOSTANTÓL nem élő API-ból jön (Understat helyett),
-#  hanem egy statikus JSON fájlból, amit az admin egyszeri/alkalmankénti
-#  importtal frissít a football-data.co.uk szezon-CSV-jéből (ugyanaz a
-#  forrás, amit a database.py is használ az eredményekhez).
-# ════════════════════════════════════════════════════════════
-FIXTURES_FILE = "fixtures_2526.json"
+FIXTURES_FILE = "fixtures_2627.json"
+PROFILE_FILE  = "user_profile.json"
 
-FD_TEAM_MAP = {
-    'Man City': 'Man City', 'Man United': 'Man United', 'Newcastle': 'Newcastle',
-    "Nott'm Forest": "Nott'm Forest", 'Wolves': 'Wolves', 'Sheffield United': 'Sheffield United',
-    'West Brom': 'West Brom', 'Leicester': 'Leicester', 'Leeds': 'Leeds', 'Burnley': 'Burnley',
-    'Norwich': 'Norwich', 'Watford': 'Watford', 'Luton': 'Luton', 'Tottenham': 'Tottenham',
-    'Brighton': 'Brighton', 'Bournemouth': 'Bournemouth', 'Brentford': 'Brentford',
-    'Fulham': 'Fulham', 'Aston Villa': 'Aston Villa', 'Crystal Palace': 'Crystal Palace',
-    'Everton': 'Everton', 'Southampton': 'Southampton', 'Arsenal': 'Arsenal', 'Chelsea': 'Chelsea',
-    'Liverpool': 'Liverpool', 'West Ham': 'West Ham', 'Ipswich': 'Ipswich', 'Sunderland': 'Sunderland',
-}
+OUTCOME_LABELS = {'H': 'Hazai győzelem', 'D': 'Döntetlen', 'A': 'Vendég győzelem'}
+CHOICE_MAP     = {" 🏠  Hazai győzelem": "Hazai győzelem", " 🤝  Döntetlen": "Döntetlen", " ✈️  Vendég győzelem": "Vendég győzelem"}
+BTTS_MAP       = {" ✅  Igen (mindkettő szerez)": "Igen", " 🚫  Nem": "Nem"}
 
-def load_fixtures():
-    """Betölti a lementett fixtures JSON-t (nincs élő hálózati hívás)."""
+# ════════════════════════════════════════════════════════════
+#  FIXTURES – CSAK JSON FÁJLBÓL
+# ════════════════════════════════════════════════════════════
+@st.cache_data(ttl=3600, show_spinner=False)
+def load_fixtures() -> tuple[list, str]:
     if not os.path.exists(FIXTURES_FILE):
-        return [], None
+        return [], "Fájl nem található"
     try:
-        with open(FIXTURES_FILE, 'r', encoding='utf-8') as f:
+        with open(FIXTURES_FILE, encoding='utf-8') as f:
             data = json.load(f)
-        fixtures = data.get('fixtures', [])
-        _ensure_rounds(fixtures)
-        return fixtures, data.get('fetched_at', '')
-    except Exception:
-        return [], None
 
-def _ensure_rounds(fixtures):
-    """Ha a fixtures-eknek nincs 'round' mezője (régi fájl), kiszámolja
-    kumulatívan: minden csapat egy fordulóban egyszer szerepelhet, a
-    forduló-szám = max(hazai eddigi meccsei, vendég eddigi meccsei) + 1."""
-    if fixtures and 'round' in fixtures[0]:
-        return
-    played_count = {}
-    for fx in sorted(fixtures, key=lambda x: (x.get('date', ''), x.get('time', ''))):
-        h, a = fx['home'], fx['away']
-        rnd = max(played_count.get(h, 0), played_count.get(a, 0)) + 1
-        fx['round'] = rnd
-        played_count[h] = rnd
-        played_count[a] = rnd
+        # Kezeli mind a {fetched_at, fixtures:[...]} formátumot,
+        # mind a sima lista formátumot, mind a CSV-stílusú kulcsokat
+        raw_fixtures = data if isinstance(data, list) else data.get('fixtures', [])
 
-def import_fixtures_footballdata():
-    """Letölti a football-data.co.uk szezon-CSV-jét, és ABBÓL építi fel a
-    teljes 2025/26-os meccsnaptárat (lejátszott + jövőbeli meccsek egyaránt
-    szerepelnek benne — aminek nincs még végeredménye, az jövőbeli meccs).
-    Ez a függvény csak az admin felületről, kézzel hívható — utána a fájl
-    statikusan van tárolva, az app futás közben nem éri el a hálózatot."""
-    try:
-        url = "https://www.football-data.co.uk/mmz4281/2526/E0.csv"
-        df = pd.read_csv(url)
-        df['Date'] = pd.to_datetime(df['Date'], dayfirst=True)
+        clean = []
+        for fx in raw_fixtures:
+            # Dátum kinyerése (ISO string vagy datetime-os mező)
+            raw_date = fx.get('Date', fx.get('date', ''))
+            raw_date_str = str(raw_date)
+            date_part = raw_date_str.split(' ')[0] if raw_date_str else ''
+            time_part = raw_date_str.split(' ')[1] if ' ' in raw_date_str else fx.get('time', '')
 
-        df['HomeTeam'] = df['HomeTeam'].replace(FD_TEAM_MAP)
-        df['AwayTeam'] = df['AwayTeam'].replace(FD_TEAM_MAP)
-        df = df.sort_values('Date')
+            # is_result: ha a JSON-ban van, használjuk; alapértelmezés False
+            is_result = fx.get('is_result', False)
 
-        fixtures = []
-        played_count = {}
-        for _, m in df.iterrows():
-            home, away = m['HomeTeam'], m['AwayTeam']
-            has_result = pd.notna(m.get('FTHG')) and pd.notna(m.get('FTAG'))
-            rnd = max(played_count.get(home, 0), played_count.get(away, 0)) + 1
-            played_count[home] = rnd
-            played_count[away] = rnd
+            # Eredmény mezők
+            home_goals = fx.get('home_goals', None)
+            away_goals = fx.get('away_goals', None)
+            result     = fx.get('result', None)
 
-            time_str = str(m.get('Time', '') or '')[:5]
-            entry = {
-                'id': f"{m['Date'].strftime('%Y%m%d')}_{home}_{away}".replace(' ', ''),
-                'date': m['Date'].strftime('%Y-%m-%d'),
-                'time': time_str,
-                'home': home,
-                'away': away,
-                'round': rnd,
-                'is_result': bool(has_result),
-            }
-            if has_result:
-                hg, ag = int(m['FTHG']), int(m['FTAG'])
-                entry['home_goals'] = hg
-                entry['away_goals'] = ag
-                entry['result'] = 'H' if hg > ag else ('D' if hg == ag else 'A')
-            else:
-                entry['home_goals'] = None
-                entry['away_goals'] = None
-                entry['result'] = None
-            fixtures.append(entry)
+            # Forduló
+            round_raw = fx.get('Round Number', fx.get('round', 1))
+            try:
+                round_num = int(round_raw)
+            except (ValueError, TypeError):
+                round_num = 1
 
-        with open(FIXTURES_FILE, 'w', encoding='utf-8') as f:
-            json.dump({
-                'fetched_at': datetime.datetime.now().isoformat(),
-                'season': '2025/2026',
-                'source': 'football-data.co.uk',
-                'fixtures': fixtures
-            }, f, ensure_ascii=False, indent=2)
-
-        return fixtures, datetime.datetime.now().isoformat()
+            clean.append({
+                'id':         str(fx.get('Match Number', fx.get('id', ''))),
+                'date':       date_part,
+                'time':       time_part,
+                'home':       fx.get('Home Team', fx.get('home', '')),
+                'away':       fx.get('Away Team', fx.get('away', '')),
+                'round':      round_num,
+                'is_result':  is_result,
+                'home_goals': home_goals,
+                'away_goals': away_goals,
+                'result':     result,
+            })
+        return clean, "Betöltve"
     except Exception as e:
-        return None, str(e)
+        return [], str(e)
 
 # ════════════════════════════════════════════════════════════
-#  BACKEND – cache-elt példányok
+#  DB + PREDICTOR
 # ════════════════════════════════════════════════════════════
 @st.cache_resource
-def get_db():
-    return DataLayer()
+def get_db(): return DataLayer()
 
 @st.cache_resource
-def get_predictor():
-    return PredictionEngine(get_db())
+def get_predictor(): return PredictionEngine(get_db())
 
 db        = get_db()
 predictor = get_predictor()
 
-# ════════════════════════════════════════════════════════════
-#  PROFIL – fájlalapú perzisztencia
-# ════════════════════════════════════════════════════════════
-PROFILE_FILE = "user_profile.json"
+def _db_has_data() -> bool:
+    try:
+        return db.con.execute("SELECT COUNT(*) FROM matches").fetchone()[0] > 0
+    except Exception:
+        return False
 
-def load_profile():
+def _safe_predict(home, away, algorithm, date):
+    """Biztonságos predict wrapper – None-t ad vissza hiba esetén."""
+    try:
+        return predictor.get_prediction(home, away, algorithm=algorithm,
+                                        mode="avg_goals", prediction_date=date)
+    except Exception:
+        return None
+
+# ════════════════════════════════════════════════════════════
+#  PROFIL
+# ════════════════════════════════════════════════════════════
+def load_profile() -> dict:
     if os.path.exists(PROFILE_FILE):
-        with open(PROFILE_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            data.setdefault("beat_computer", 0)
-            return data
-    return {
-        "username": "Gergő",
-        "user_level": 1,
-        "user_xp": 0,
-        "correct_tips": 0,
-        "total_tips": 0,
-        "max_streak": 0,
-        "current_streak": 0,
-        "beat_computer": 0,
-        "history": []
-    }
+        try:
+            with open(PROFILE_FILE, encoding='utf-8') as f:
+                p = json.load(f)
+                p.setdefault("beat_computer", 0)
+                return p
+        except Exception:
+            pass
+    return {"username": "PL_Analyst", "user_level": 1, "user_xp": 0, "correct_tips": 0,
+            "total_tips": 0, "max_streak": 0, "current_streak": 0, "beat_computer": 0, "history": []}
 
-def save_profile(data):
-    with open(PROFILE_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=4, ensure_ascii=False)
+def save_profile(p: dict):
+    with open(PROFILE_FILE, 'w', encoding='utf-8') as f:
+        json.dump(p, f, indent=4, ensure_ascii=False)
+
+def add_xp(prof: dict, n: int):
+    prof["user_xp"] += n
+    while prof["user_xp"] >= 1000:
+        prof["user_level"] += 1
+        prof["user_xp"] -= 1000
+        st.balloons()
+
+def computer_pick(res: dict) -> str:
+    p = {'Hazai győzelem': res['home_win_prob'], 'Döntetlen': res['draw_prob'],
+         'Vendég győzelem': res['away_win_prob']}
+    return max(p, key=p.get)
 
 if "profile" not in st.session_state:
     st.session_state.profile = load_profile()
-
 prof = st.session_state.profile
-
-OUTCOME_LABELS = {
-    'H': 'Hazai győzelem', 'D': 'Döntetlen', 'A': 'Vendég győzelem'
-}
-CHOICE_MAP = {
-    "🏠 Hazai győzelem": "Hazai győzelem",
-    "🤝 Döntetlen":      "Döntetlen",
-    "✈️ Vendég győzelem": "Vendég győzelem"
-}
-
-def computer_pick(res):
-    """A gép tippje: a modell által legvalószínűbbnek tartott kimenetel."""
-    probs = {
-        'Hazai győzelem': res.get('home_win_prob', 0),
-        'Döntetlen':       res.get('draw_prob', 0),
-        'Vendég győzelem': res.get('away_win_prob', 0),
-    }
-    return max(probs, key=probs.get)
 
 # ════════════════════════════════════════════════════════════
 #  SIDEBAR
 # ════════════════════════════════════════════════════════════
 with st.sidebar:
-    logo_b64 = get_base64("kepek/logo2.png")
-    if logo_b64:
-        st.markdown(
-            f'<div style="text-align:center;margin-bottom:8px;">'
-            f'<img src="data:image/png;base64,{logo_b64}" style="width:360px;"></div>',
-            unsafe_allow_html=True
-        )
-    else:
-        st.markdown(
-            '<div style="text-align:center;font-size:40px;margin-bottom:8px;">⚽</div>',
-            unsafe_allow_html=True
-        )
-
+    b = file_to_b64("kepek/logo2.png")
     st.markdown(
-        '<p style="text-align:center;color:#6c3fc5;font-weight:700;font-size:12px;'
-        'letter-spacing:2px;text-transform:uppercase;margin-bottom:20px;">'
-        'Predikciós Rendszer</p>',
-        unsafe_allow_html=True
-    )
+        f'<div style="text-align:center;margin-bottom:8px;">'
+        f'<img src="data:image/png;base64,{b}" style="width:360px;"></div>' if b
+        else '<div style="text-align:center;font-size:40px;margin-bottom:8px;">⚽</div>',
+        unsafe_allow_html=True)
+    st.markdown('<p style="text-align:center;color:#6c3fc5;font-weight:700;font-size:12px;'
+                'letter-spacing:2px;text-transform:uppercase;margin-bottom:20px;">Predikciós Rendszer</p>',
+                unsafe_allow_html=True)
     st.divider()
-
-    win_rate = int(prof["correct_tips"] / prof["total_tips"] * 100) if prof["total_tips"] > 0 else 0
-    st.markdown(f"""
-        <div style="background:rgba(22,16,45,0.8);border:1px solid rgba(108,63,197,0.3);
-                    border-radius:14px;padding:14px 16px;margin-bottom:16px;">
-            <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;">
-                <div style="width:38px;height:38px;border-radius:50%;
-                            background:linear-gradient(135deg,#6c3fc5,#9b59f5);
-                            display:flex;align-items:center;justify-content:center;font-size:18px;">👤</div>
-                <div>
-                    <div style="font-weight:700;color:#fff;font-size:14px;">{prof['username']}</div>
-                    <div style="font-size:11px;color:#9b59f5;">Szint {prof['user_level']} · Analyst Pro</div>
-                </div>
-            </div>
-            <div style="display:flex;justify-content:space-between;font-size:12px;color:#9988bb;margin-bottom:6px;">
-                <span>XP: {prof['user_xp']} / 1000</span>
-                <span>Találati arány: {win_rate}%</span>
-            </div>
-            <div style="background:rgba(108,63,197,0.2);border-radius:4px;height:6px;">
-                <div style="background:linear-gradient(90deg,#6c3fc5,#9b59f5);border-radius:4px;
-                            height:6px;width:{min(100,int(prof['user_xp']/1000*100))}%;"></div>
-            </div>
-        </div>
-    """, unsafe_allow_html=True)
+    render_sidebar_profile(prof)
 
     st.subheader("🤖 Modell választó")
-    algo = st.selectbox(
-        "Algoritmus:",
-        options=["XGBoost", "Logisztikus Regresszió", "Poisson (Matematikai)"],
-        label_visibility="collapsed"
-    )
-
+    algo = st.selectbox("Algoritmus:", ["XGBoost", "Logisztikus Regresszió", "Poisson (Matematikai)"],
+                        label_visibility="collapsed")
     st.divider()
 
     try:
-        res = db.con.execute("SELECT MIN(Date), MAX(Date) FROM matches").fetchone()
-        min_date     = pd.to_datetime(res[0]).date() if res and not pd.isna(res[0]) else datetime.date(2020, 9, 1)
-        default_date = pd.to_datetime(res[1]).date() if res and not pd.isna(res[1]) else datetime.date.today()
-    except:
-        min_date     = datetime.date(2020, 9, 1)
+        row = db.con.execute("SELECT MIN(Date), MAX(Date) FROM matches").fetchone()
+        min_date     = pd.to_datetime(row[0]).date() if row and row[0] else datetime.date(2020, 9, 1)
+        default_date = pd.to_datetime(row[1]).date() if row and row[1] else datetime.date.today()
+    except Exception:
+        min_date = datetime.date(2020, 9, 1)
         default_date = datetime.date.today()
-
     formatted_date = default_date.strftime("%Y-%m-%d")
 
     with st.expander("🔐 Admin felület"):
         pw = st.text_input("Jelszó:", type="password")
+        if "admin_msg" in st.session_state:
+            kind, msg = st.session_state.pop("admin_msg")
+            getattr(st, kind)(msg)
         if pw == "admin123":
             st.success("Admin belépés sikeres!")
-            sel_date = st.date_input("Vizsgált záró dátum:", value=default_date,
-                                     min_value=min_date, max_value=datetime.date.today())
-            formatted_date = sel_date.strftime("%Y-%m-%d")
+            sel = st.date_input("Záró dátum:", value=default_date,
+                                min_value=min_date, max_value=datetime.date.today())
+            formatted_date = sel.strftime("%Y-%m-%d")
             st.divider()
+
             if st.button("🧠 XGBoost újratanítása"):
-                with st.spinner("Tanítás folyamatban..."):
-                    predictor.xgb.train(tune_hyperparams=True)
-                    st.success("✅ Kész!")
-                    st.balloons()
-                    st.rerun()
+                with st.spinner("Tanítás..."):
+                    try:
+                        predictor.xgb.train(tune_hyperparams=True)
+                        st.session_state.admin_msg = ("success", "✅ XGBoost kész!")
+                    except Exception as e:
+                        st.session_state.admin_msg = ("error", f"❌ {e}")
+                st.rerun()
+
             if st.button("🧠 Logisztikus újratanítása"):
                 with st.spinner("Tanítás..."):
-                    predictor.logistic.train()
-                    st.success("✅ Kész!")
-            if st.button("📦 Adatbázis inicializálása"):
-                db.update_data()
-                st.success("Adatbázis frissítve!")
+                    try:
+                        predictor.logistic.train()
+                        st.session_state.admin_msg = ("success", "✅ Logisztikus kész!")
+                    except Exception as e:
+                        st.session_state.admin_msg = ("error", f"❌ {e}")
                 st.rerun()
-            if st.button("📥 Meccsnaptár importálása (football-data.co.uk)"):
-                with st.spinner("CSV importálása és fordulók kiszámítása..."):
-                    fx, info = import_fixtures_footballdata()
-                    if fx is not None:
-                        st.success(f"✅ {len(fx)} meccs importálva, a fájl elmentve.")
-                    else:
-                        st.error(f"❌ Hiba: {info}")
-                    st.rerun()
+
             if st.button("🗑️ Profil visszaállítása"):
                 if os.path.exists(PROFILE_FILE):
                     os.remove(PROFILE_FILE)
                 st.session_state.profile = load_profile()
-                st.success("Profil törölve!")
+                st.session_state.admin_msg = ("success", "Profil törölve!")
+                st.rerun()
+
+            if st.button("🔄 Fixtures cache törlése"):
+                st.cache_data.clear()
+                st.session_state.admin_msg = ("success", "Cache törölve!")
                 st.rerun()
         elif pw:
             st.error("Hibás jelszó!")
 
 try:
     db.update_league_standings(up_to_date=formatted_date)
-except:
+except Exception:
     pass
 
 # ════════════════════════════════════════════════════════════
-#  HEADER BANNER
+#  HEADER + FÜLEK
 # ════════════════════════════════════════════════════════════
-logo_b64_main = get_base64("kepek/logo2.png")
-logo_html = (
-    f'<img src="data:image/png;base64,{logo_b64_main}" style="width:196px;height:96px;object-fit:contain;">'
-    if logo_b64_main else '<span style="font-size:72px;">⚽</span>'
-)
-st.markdown(f"""
-    <div class="pl-header">
-        {logo_html}
-        <div class="pl-header-text">
-            <h1>Premier League</h1>
-            <p>Adatvezérelt Predikciós Rendszer</p>
-        </div>
-    </div>
-""", unsafe_allow_html=True)
-
-# ════════════════════════════════════════════════════════════
-#  FŐ FÜLEK
-#  (a Profil és a Tippelői napló MOST egy fülbe van összevonva)
-# ════════════════════════════════════════════════════════════
-tab1, tab2, tab3, tab4 = st.tabs([
+render_header()
+tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
     "🔮 Mérkőzés Jóslás",
-    "📅 Meccsnaptár & Tippek",
-    "📊 Aktuális Tabella",
-    "👤 Profil & Napló"
+    "🎯 Tippelés fordulónként",
+    "📊 Csapatok",
+    "📅 Meccsnaptár",
+    "👤 Aktuális Tabella",
+    "📋 Profil & Napló",
 ])
 
-# ───────────────────────────────────────────────────────────
-#  TAB 1 – JÓSLÁS + TIPPJÁTÉK (csak elemzés + fogadás, semmi más)
-# ───────────────────────────────────────────────────────────
+# ════════════════════════════════════════════════════════════
+#  TAB 1 – SZABAD ELEMZÉS
+# ════════════════════════════════════════════════════════════
 with tab1:
-    st.markdown(
-        '<p style="font-family:Space Grotesk,sans-serif;font-size:20px;font-weight:700;'
-        'color:#fff;margin-bottom:4px;">🏟️ Mérkőzés elemzés</p>',
-        unsafe_allow_html=True
+    st.markdown('<p style="font-family:Space Grotesk,sans-serif;font-size:20px;font-weight:700;'
+                'color:#fff;margin-bottom:2px;">🏟️ Mérkőzés elemzés</p>', unsafe_allow_html=True)
+    st.markdown('<p style="color:#7766aa;font-size:13px;margin-bottom:16px;">'
+                'Szabad csapat- és dátumválasztás a modell teszteléséhez.</p>',
+                unsafe_allow_html=True)
+    try:
+        teams = sorted(db.con.execute("SELECT team_name FROM league_standings").df()["team_name"].tolist())
+    except Exception:
+        teams = []
+
+    if not teams:
+        st.warning("⚠️ Az adatbázis üres — frissítés folyamatban, töltsd újra az oldalt.")
+    else:
+        c1, c2 = st.columns(2, gap="medium")
+        with c1:
+            st.markdown('<p style="color:#9988bb;font-size:12px;font-weight:600;letter-spacing:1px;'
+                        'text-transform:uppercase;margin-bottom:4px;">🏠 Hazai csapat</p>', unsafe_allow_html=True)
+            home_t = st.selectbox("Hazai", teams, index=0, label_visibility="collapsed", key="t1_home")
+            b = logo_b64(home_t)
+            if b:
+                st.markdown(f'<div style="display:flex;align-items:center;gap:10px;margin-top:8px;">'
+                            f'<img src="data:image/png;base64,{b}" style="width:48px;height:48px;object-fit:contain;">'
+                            f'<span style="color:#fff;font-weight:600;">{home_t}</span></div>', unsafe_allow_html=True)
+        with c2:
+            st.markdown('<p style="color:#9988bb;font-size:12px;font-weight:600;letter-spacing:1px;'
+                        'text-transform:uppercase;margin-bottom:4px;">✈️ Vendég csapat</p>', unsafe_allow_html=True)
+            away_t = st.selectbox("Vendég", [t for t in teams if t != home_t], index=0,
+                                  label_visibility="collapsed", key="t1_away")
+            b = logo_b64(away_t)
+            if b:
+                st.markdown(f'<div style="display:flex;align-items:center;gap:10px;margin-top:8px;">'
+                            f'<img src="data:image/png;base64,{b}" style="width:48px;height:48px;object-fit:contain;">'
+                            f'<span style="color:#fff;font-weight:600;">{away_t}</span></div>', unsafe_allow_html=True)
+
+        st.markdown("<br>", unsafe_allow_html=True)
+        if st.button("🔮 Esélyek kiszámítása", key="t1_calc"):
+            st.session_state.t1_pred = {"home": home_t, "away": away_t, "algo": algo, "date": formatted_date}
+
+        if "t1_pred" in st.session_state:
+            lp = st.session_state.t1_pred
+            res = _safe_predict(lp["home"], lp["away"], algorithm=lp["algo"], date=lp["date"])
+            if res:
+                st.markdown("<br>", unsafe_allow_html=True)
+                render_match_card(lp)
+                m1, m2, m3 = st.columns(3)
+                with m1: st.metric("🏠 Hazai győzelem",  f"{res['home_win_prob']:.1f}%")
+                with m2: st.metric("🤝 Döntetlen",        f"{res['draw_prob']:.1f}%")
+                with m3: st.metric("✈️ Vendég győzelem",  f"{res['away_win_prob']:.1f}%")
+                st.markdown(f'<div class="vs-computer-box">🤖 Modell tippje: <b>{computer_pick(res)}</b></div>',
+                            unsafe_allow_html=True)
+                st.markdown("<br>", unsafe_allow_html=True)
+                render_extended_markets(res)
+
+# ════════════════════════════════════════════════════════════
+#  TAB 2 – TIPPELÉS FORDULÓNKÉNT (Master-Detail nézet)
+# ════════════════════════════════════════════════════════════
+with tab2:
+    fixtures_all, _ = load_fixtures()
+    upcoming_all = sorted(
+        [f for f in fixtures_all if not f.get('is_result')],
+        key=lambda f: (f['date'], f.get('time', ''))
     )
+
+    # Session state a master-detail navigációhoz
+    if "t2_selected_id" not in st.session_state:
+        st.session_state.t2_selected_id = None
+
+    # ════ LISTA NÉZET ════
+    if st.session_state.t2_selected_id is None:
+        st.markdown(
+            '<p style="font-family:Space Grotesk,sans-serif;font-size:22px;font-weight:700;'
+            'color:#fff;margin-bottom:4px;">🔮 Következő Mérkőzések</p>'
+            '<p style="color:#7766aa;font-size:13px;margin-bottom:20px;">'
+            'Válassz fordulót, majd kattints egy mérkőzésre a részletes elemzéshez és a fogadási lehetőségekhez.</p>',
+            unsafe_allow_html=True
+        )
+
+        if not upcoming_all:
+            st.info("ℹ️ Nincs betöltött jövőbeli mérkőzés. Ellenőrizd a fixtures_2627.json fájlt.")
+        else:
+            rounds = sorted({f['round'] for f in upcoming_all})
+
+            if "tip_round" not in st.session_state:
+                st.session_state.tip_round = rounds[0] if rounds else 1
+
+            rc1, rc2 = st.columns([1, 3], gap="medium")
+            with rc1:
+                sel_round = st.selectbox(
+                    "Forduló",
+                    rounds,
+                    index=rounds.index(st.session_state.tip_round) if st.session_state.tip_round in rounds else 0,
+                    format_func=lambda r: f"{r}. forduló",
+                    label_visibility="collapsed",
+                    key="tip_round_select"
+                )
+                if sel_round != st.session_state.tip_round:
+                    st.session_state.tip_round = sel_round
+                    st.rerun()
+            
+            round_fx = [f for f in upcoming_all if f['round'] == sel_round]
+
+            with rc2:
+                st.markdown(
+                    f'<div style="font-size:12px;color:#7766aa;letter-spacing:1px;'
+                    f'text-transform:uppercase;padding-top:10px;">'
+                    f'⚽ {sel_round}. forduló &nbsp;·&nbsp; {len(round_fx)} mérkőzés</div>',
+                    unsafe_allow_html=True
+                )
+
+            tipped_ids = {h.get("fixture_id") for h in prof.get("history", [])}
+
+            for i in range(0, len(round_fx), 2):
+                cols = st.columns(2, gap="medium")
+                for j, col in enumerate(cols):
+                    if i + j >= len(round_fx):
+                        break
+                    fx  = round_fx[i + j]
+                    fid = fx.get('id', f"{fx['date']}_{fx['home']}_{fx['away']}")
+                    is_tipped = fid in tipped_ids
+
+                    # Dátum szabványosítása (hogy a modellek biztosan megértsék)
+                    raw_date = str(fx['date']).split(' ')[0]
+                    if '/' in raw_date:  # Ha DD/MM/YYYY formátumban maradt volna
+                        parts = raw_date.split('/')
+                        if len(parts) == 3 and len(parts[2]) == 4:
+                            raw_date = f"{parts[2]}-{parts[1]}-{parts[0]}"
+                    fx['date'] = raw_date
+
+                    h_b64 = logo_b64(fx['home'])
+                    a_b64 = logo_b64(fx['away'])
+                    tipped_dot = (
+                        '<span style="background:#2ecc71;width:8px;height:8px;'
+                        'border-radius:50%;display:inline-block;margin-left:6px;" '
+                        'title="Tippelve"></span>' if is_tipped else ''
+                    )
+
+                    with col:
+                        # Kártya: dátum középen, logók középen, profi elválasztás
+                        date_str = fx['date']
+                        time_str = fx.get('time', '') or ''
+                        tipped_badge = ('<span style="color:#2ecc71;font-size:10px;">🟢 Tippelve</span>'
+                                        if is_tipped else '<span style="min-height:14px;display:block;"></span>')
+
+                        # Fejléc: dátum + opcionális tipped jelző
+                        st.markdown(
+                            '<div style="background:linear-gradient(160deg,#1a1035,#110c28);'
+                            'border:1px solid rgba(108,63,197,0.35);border-radius:14px 14px 0 0;'
+                            'padding:10px 0 8px;text-align:center;">'
+                            f'<div style="font-size:13px;font-weight:700;color:#c8b8ff;">📅 {date_str}&nbsp;&nbsp;{time_str}</div>'
+                            f'<div style="margin-top:3px;">{tipped_badge}</div>'
+                            '</div>',
+                            unsafe_allow_html=True)
+
+                        # Csapatok + VS — logó középre columns trükkel
+                        ci1, ci2, ci3 = col.columns([5, 3, 5])
+                        with ci1:
+                            _a, _b, _c = ci1.columns([1, 3, 1])
+                            with _b:
+                                if h_b64:
+                                    st.image(f"data:image/png;base64,{h_b64}", use_container_width=True)
+                            st.markdown(
+                                f'<div style="font-size:12px;font-weight:700;color:#fff;'
+                                f'font-family:Space Grotesk,sans-serif;text-align:center;margin-top:2px;">{fx["home"]}</div>',
+                                unsafe_allow_html=True)
+                        with ci2:
+                            st.markdown(
+                                '<div style="text-align:center;padding-top:14px;">'
+                                '<span style="background:rgba(108,63,197,0.25);border:1px solid rgba(108,63,197,0.45);'
+                                'border-radius:8px;padding:5px 10px;font-weight:700;color:#9b59f5;font-size:13px;">'
+                                'VS</span></div>',
+                                unsafe_allow_html=True)
+                        with ci3:
+                            _a, _b, _c = ci3.columns([1, 3, 1])
+                            with _b:
+                                if a_b64:
+                                    st.image(f"data:image/png;base64,{a_b64}", use_container_width=True)
+                            st.markdown(
+                                f'<div style="font-size:12px;font-weight:700;color:#fff;'
+                                f'font-family:Space Grotesk,sans-serif;text-align:center;margin-top:2px;">{fx["away"]}</div>',
+                                unsafe_allow_html=True)
+
+                        # Alsó lezáró sáv + elválasztó margó
+                        st.markdown(
+                            '<div style="background:linear-gradient(160deg,#1a1035,#110c28);'
+                            'border:1px solid rgba(108,63,197,0.35);border-top:none;'
+                            'border-radius:0 0 14px 14px;height:12px;margin-bottom:14px;"></div>',
+                            unsafe_allow_html=True)
+                        # 3. Alsó lezáró sáv
+                        st.markdown(
+                            '<div style="background:linear-gradient(160deg,#1a1035,#110c28);'
+                            'border:1px solid rgba(108,63,197,0.35);border-top:none;'
+                            'border-radius:0 0 14px 14px;height:12px;margin-bottom:10px;"></div>',
+                            unsafe_allow_html=True)
+
+
+                        btn_label = "✅ Tippelve · Részletek" if is_tipped else "🔮 Elemzés & Tippelés"
+                        if st.button(btn_label, key=f"tip_open_{fid}", use_container_width=True):
+                            st.session_state.t2_selected_id = fid
+                            st.rerun()
+
+    # ════ RÉSZLET NÉZET ════
+    else:
+        fid = st.session_state.t2_selected_id
+        fx  = next(
+            (f for f in upcoming_all
+             if f.get('id', f"{f['date']}_{f['home']}_{f['away']}") == fid),
+            None
+        )
+
+        if st.button("⬅️ Vissza a mérkőzésekhez", type="primary"):
+            st.session_state.t2_selected_id = None
+            st.rerun()
+
+        if fx:
+            is_tipped = fid in {h.get("fixture_id") for h in prof.get("history", [])}
+            res = _safe_predict(fx['home'], fx['away'], algorithm=algo, date=fx['date'])
+            cp  = computer_pick(res) if res else None
+
+            if res:
+                proxy_notes = []
+                if res.get('_home_proxy'):
+                    proxy_notes.append(f"**{fx['home']}** → proxy: *{res['_home_proxy']}*")
+                if res.get('_away_proxy'):
+                    proxy_notes.append(f"**{fx['away']}** → proxy: *{res['_away_proxy']}*")
+                if proxy_notes:
+                    st.info(f"ℹ️ Újonc csapat észlelve — statisztikai helyettesítő alkalmazva: "
+                            f"{', '.join(proxy_notes)}")
+
+            def make_submit(fx=fx, fid=fid, cp=cp):
+                def on_submit(outcome, score, btts):
+                    prof["total_tips"] += 1
+                    prof["history"].insert(0, {
+                        "date":         fx["date"],
+                        "match":        f"{fx['home']} vs {fx['away']}",
+                        "algorithm":    algo,
+                        "user_tip":     outcome,
+                        "computer_tip": cp or "N/A",
+                        "score_tip":    score,
+                        "btts_tip":     btts,
+                        "real_result":  "Még nincs lejátszva",
+                        "status":       "⏳ Függőben",
+                        "xp":           "+10 XP",
+                        "fixture_id":   fid,
+                    })
+                    add_xp(prof, 10)
+                    save_profile(prof)
+                    st.session_state.t2_selected_id = None
+                    st.rerun()
+                return on_submit
+
+            render_tipping_match_card(
+                fx=fx, res=res, comp_pick=cp, is_tipped=is_tipped,
+                form_key=f"tip_form_{fid}", choice_map=CHOICE_MAP, btts_map=BTTS_MAP,
+                on_submit=make_submit(), algo=algo
+            )
+
+# ════════════════════════════════════════════════════════════
+#  TAB 3 – CSAPAT ELEMZŐ
+# ════════════════════════════════════════════════════════════
+with tab3:
     st.markdown(
-        '<p style="color:#7766aa;font-size:13px;margin-bottom:16px;">'
-        'Válassz két csapatot szabadon, vagy keress rá egy konkrét jövőbeli fordulóra — '
-        'tippet csak még le nem játszott meccsre tudsz leadni.</p>',
+        '<p style="font-family:Space Grotesk,sans-serif;font-size:22px;font-weight:700;'
+        'color:#fff;margin-bottom:4px;">📋 Csapat Elemző</p>'
+        '<p style="color:#7766aa;font-size:13px;margin-bottom:20px;">'
+        'Forma, statisztikák és egymás elleni mérleg részletesen.</p>',
         unsafe_allow_html=True
     )
 
     try:
-        teams_df = db.con.execute("SELECT team_name FROM league_standings").df()
-        teams = sorted(teams_df["team_name"].tolist()) if not teams_df.empty else []
-    except:
-        teams = []
+        all_teams_t3 = sorted(db.con.execute("SELECT team_name FROM league_standings").df()["team_name"].tolist())
+    except Exception:
+        all_teams_t3 = []
 
-    if not teams:
-        st.warning("⚠️ Az adatbázis üres. Kattints az Admin felületen az 'Adatbázis inicializálása' gombra.")
+    if not all_teams_t3:
+        st.warning("⚠️ Nincs csapatadatt — frissítsd az adatbázist.")
     else:
-        fixtures_all, _ = load_fixtures()
-        today = datetime.date.today()
-        upcoming_fixtures = [f for f in fixtures_all if not f['is_result']]
+        seasons_t3 = ["2025/2026", "2024/2025", "2023/2024", "2022/2023", "2021/2022", "2020/2021"]
 
-        select_mode = st.radio(
-            "Mérkőzés kiválasztása:",
-            ["⚙️ Szabad csapatválasztás", "📆 Forduló választó (jövőbeli meccsek)"],
-            horizontal=True,
-            label_visibility="collapsed"
-        )
-
-        matched_fixture = None  # ha a kiválasztott meccs egy konkrét jövőbeli fixture
-
-        if select_mode == "📆 Forduló választó (jövőbeli meccsek)":
-            if not upcoming_fixtures:
-                st.info("ℹ️ Nincs jövőbeli meccs a naptárban. Importáld a meccsnaptárat az Admin felületen.")
-                home_team, away_team = (teams[0], teams[1] if len(teams) > 1 else teams[0])
-            else:
-                rounds = sorted(set(f['round'] for f in upcoming_fixtures))
-                c_r1, c_r2 = st.columns([1, 2])
-                with c_r1:
-                    sel_round = st.selectbox("Forduló:", rounds, format_func=lambda r: f"{r}. forduló")
-                round_fixtures = [f for f in upcoming_fixtures if f['round'] == sel_round]
-                with c_r2:
-                    fx_labels = [f"{f['date']} {f['time']} · {f['home']} – {f['away']}" for f in round_fixtures]
-                    sel_idx = st.selectbox("Mérkőzés:", range(len(round_fixtures)),
-                                            format_func=lambda i: fx_labels[i])
-                matched_fixture = round_fixtures[sel_idx]
-                home_team, away_team = matched_fixture['home'], matched_fixture['away']
-
-                hl, al = get_team_logo_b64(home_team), get_team_logo_b64(away_team)
-                st.markdown(
-                    f'<div style="display:flex;align-items:center;justify-content:center;gap:18px;margin:10px 0;">'
-                    f'{f"<img src=\'data:image/png;base64,{hl}\' style=\'width:40px;height:40px;object-fit:contain;\'>" if hl else ""}'
-                    f'<span style="color:#fff;font-weight:700;">{home_team}</span>'
-                    f'<span style="color:#7766aa;">vs</span>'
-                    f'<span style="color:#fff;font-weight:700;">{away_team}</span>'
-                    f'{f"<img src=\'data:image/png;base64,{al}\' style=\'width:40px;height:40px;object-fit:contain;\'>" if al else ""}'
-                    f'</div>', unsafe_allow_html=True
-                )
-        else:
-            c_home, c_away = st.columns(2, gap="medium")
-            with c_home:
-                st.markdown('<p style="color:#9988bb;font-size:12px;font-weight:600;letter-spacing:1px;text-transform:uppercase;margin-bottom:4px;">🏠 Hazai csapat</p>', unsafe_allow_html=True)
-                home_team = st.selectbox("Hazai", options=teams, index=0, label_visibility="collapsed")
-                home_logo = get_team_logo_b64(home_team)
-                if home_logo:
-                    st.markdown(
-                        f'<div style="display:flex;align-items:center;gap:10px;margin-top:8px;">'
-                        f'<img src="data:image/png;base64,{home_logo}" style="width:48px;height:48px;object-fit:contain;">'
-                        f'<span style="color:#fff;font-weight:600;font-size:15px;">{home_team}</span></div>',
-                        unsafe_allow_html=True
-                    )
-            with c_away:
-                st.markdown('<p style="color:#9988bb;font-size:12px;font-weight:600;letter-spacing:1px;text-transform:uppercase;margin-bottom:4px;">✈️ Vendég csapat</p>', unsafe_allow_html=True)
-                away_options = [t for t in teams if t != home_team]
-                away_team = st.selectbox("Vendég", options=away_options, index=0, label_visibility="collapsed")
-                away_logo = get_team_logo_b64(away_team)
-                if away_logo:
-                    st.markdown(
-                        f'<div style="display:flex;align-items:center;gap:10px;margin-top:8px;">'
-                        f'<img src="data:image/png;base64,{away_logo}" style="width:48px;height:48px;object-fit:contain;">'
-                        f'<span style="color:#fff;font-weight:600;font-size:15px;">{away_team}</span></div>',
-                        unsafe_allow_html=True
-                    )
-            # ha a szabadon választott páros történetesen megfeleltethető egy
-            # ismert jövőbeli fixture-nek, azt is megkeressük, hogy tippelni lehessen rá
-            for f in upcoming_fixtures:
-                if f['home'] == home_team and f['away'] == away_team:
-                    matched_fixture = f
-                    break
+        tc1, tc2, tc3 = st.columns([2, 2, 1.5], gap="medium")
+        with tc1:
+            t3_team1 = st.selectbox("🏠 Csapat 1", all_teams_t3, key="t3_team1")
+        with tc2:
+            t3_team2 = st.selectbox("✈️ Csapat 2 (H2H-hoz)", ["—"] + [t for t in all_teams_t3 if t != t3_team1], key="t3_team2")
+        with tc3:
+            t3_season = st.selectbox("📅 Szezon", seasons_t3, key="t3_season")
 
         st.markdown("<br>", unsafe_allow_html=True)
-        if st.button("🔮 Esélyek kiszámítása"):
-            analysis_date = matched_fixture['date'] if matched_fixture else formatted_date
-            st.session_state.last_prediction = {
-                "home": home_team,
-                "away": away_team,
-                "algo": algo,
-                "date": analysis_date,
-                "fixture": matched_fixture
-            }
 
-        if "last_prediction" in st.session_state:
-            lp  = st.session_state.last_prediction
-            res = predictor.get_prediction(
-                lp["home"], lp["away"],
-                algorithm=lp["algo"],
-                mode="avg_goals",
-                prediction_date=lp["date"]
+        # ── Forma sáv helper ──
+        def get_form(team, season, n=10):
+            safe = team.replace("'", "''")
+            df = db.con.execute(f"""
+                SELECT FTR, HomeTeam FROM matches
+                WHERE (HomeTeam='{safe}' OR AwayTeam='{safe}') AND Season='{season}'
+                ORDER BY Date DESC LIMIT {n}
+            """).df()
+            results = []
+            for _, r in df.iterrows():
+                is_home = r["HomeTeam"] == team
+                if r["FTR"] == "D": results.append("D")
+                elif (is_home and r["FTR"] == "H") or (not is_home and r["FTR"] == "A"): results.append("W")
+                else: results.append("L")
+            return results
+
+        def form_html(results):
+            colors = {"W": "#2ecc71", "D": "#f39c12", "L": "#e74c3c"}
+            labels = {"W": "GY", "D": "D", "L": "V"}
+            pills = "".join(
+                f'<span style="background:{colors[r]};color:#fff;border-radius:6px;'
+                f'padding:3px 8px;font-size:12px;font-weight:700;margin-right:4px;">{labels[r]}</span>'
+                for r in reversed(results)
             )
+            return f'<div style="display:flex;flex-wrap:wrap;gap:2px;margin-top:6px;">{pills}</div>'
 
-            if res:
+        def get_team_stats(team, season):
+            safe = team.replace("'", "''")
+            df = db.con.execute(f"""
+                SELECT HomeTeam, AwayTeam, FTHG, FTAG, FTR, HxG, AxG
+                FROM matches WHERE (HomeTeam='{safe}' OR AwayTeam='{safe}') AND Season='{season}'
+            """).df()
+            if df.empty: return None
+            played = len(df)
+            won = sum(1 for _, r in df.iterrows() if (r["HomeTeam"]==team and r["FTR"]=="H") or (r["AwayTeam"]==team and r["FTR"]=="A"))
+            drew = sum(1 for _, r in df.iterrows() if r["FTR"]=="D")
+            lost = played - won - drew
+            gf = sum(r["FTHG"] if r["HomeTeam"]==team else r["FTAG"] for _, r in df.iterrows())
+            ga = sum(r["FTAG"] if r["HomeTeam"]==team else r["FTHG"] for _, r in df.iterrows())
+            xg_for = df.apply(lambda r: (r["HxG"] if pd.notnull(r["HxG"]) else r["FTHG"]) if r["HomeTeam"]==team else (r["AxG"] if pd.notnull(r["AxG"]) else r["FTAG"]), axis=1).sum()
+            xg_ag  = df.apply(lambda r: (r["AxG"] if pd.notnull(r["AxG"]) else r["FTAG"]) if r["HomeTeam"]==team else (r["HxG"] if pd.notnull(r["HxG"]) else r["FTHG"]), axis=1).sum()
+            return {"played": played, "won": won, "drew": drew, "lost": lost,
+                    "gf": int(gf), "ga": int(ga), "pts": won*3+drew,
+                    "xg_for": round(xg_for/played,2), "xg_ag": round(xg_ag/played,2)}
+
+        # ── 1. CSAPAT FORMA & STATISZTIKA ──
+        form1 = get_form(t3_team1, t3_season)
+        stats1 = get_team_stats(t3_team1, t3_season)
+
+        st.markdown(f'<div class="section-title">📊 {t3_team1} — {t3_season}</div>', unsafe_allow_html=True)
+
+        if stats1:
+            s1, s2, s3, s4, s5, s6 = st.columns(6)
+            for col, label, val, color in zip(
+                [s1,s2,s3,s4,s5,s6],
+                ["Meccs","Pont","Győz","Dönt","Veszt","Gólarány"],
+                [stats1["played"], stats1["pts"], stats1["won"], stats1["drew"], stats1["lost"], f"{stats1['gf']}–{stats1['ga']}"],
+                ["#c8b8ff","#f39c12","#2ecc71","#7766aa","#e74c3c","#00cec9"]
+            ):
+                with col:
+                    st.markdown(f"""
+                        <div class="stat-card">
+                            <div class="stat-label">{label}</div>
+                            <div class="stat-value" style="color:{color};font-size:22px;">{val}</div>
+                        </div>""", unsafe_allow_html=True)
+
+            st.markdown(f"""
+                <div style="margin-top:14px;background:rgba(22,16,45,0.7);border:1px solid rgba(108,63,197,0.2);
+                            border-radius:12px;padding:14px 18px;">
+                    <div style="font-size:11px;color:#7766aa;text-transform:uppercase;letter-spacing:1px;margin-bottom:6px;">
+                        Utolsó {len(form1)} meccs formája &nbsp;·&nbsp;
+                        xG/meccs: <b style="color:#9b59f5;">{stats1["xg_for"]}</b> &nbsp;·&nbsp;
+                        xGA/meccs: <b style="color:#e74c3c;">{stats1["xg_ag"]}</b>
+                    </div>
+                    {form_html(form1) if form1 else "<span style='color:#554488;'>Nincs adat</span>"}
+                </div>""", unsafe_allow_html=True)
+        else:
+            st.info(f"Nincs adat {t3_team1} csapathoz a {t3_season} szezonban.")
+
+        # ── 2. H2H (csak ha két csapat van kiválasztva) ──
+        if t3_team2 != "—":
+            st.markdown("<br>", unsafe_allow_html=True)
+            st.markdown(f'<div class="section-title">⚔️ Egymás elleni mérleg — {t3_team1} vs {t3_team2}</div>', unsafe_allow_html=True)
+
+            h2h_df = db.get_h2h_history(t3_team1, t3_team2, limit=10)
+
+            if h2h_df.empty:
+                st.info("Nincs egymás elleni előzmény az adatbázisban.")
+            else:
+                t1_w = sum(1 for _, r in h2h_df.iterrows() if (r["HomeTeam"]==t3_team1 and r["FTR"]=="H") or (r["AwayTeam"]==t3_team1 and r["FTR"]=="A"))
+                t2_w = sum(1 for _, r in h2h_df.iterrows() if (r["HomeTeam"]==t3_team2 and r["FTR"]=="H") or (r["AwayTeam"]==t3_team2 and r["FTR"]=="A"))
+                draws = sum(1 for _, r in h2h_df.iterrows() if r["FTR"]=="D")
+                total = len(h2h_df)
+
+                h2h_c1, h2h_c2, h2h_c3, h2h_c4 = st.columns(4)
+                for col, label, val, color in zip(
+                    [h2h_c1, h2h_c2, h2h_c3, h2h_c4],
+                    [f"{t3_team1} győzelem", "Döntetlen", f"{t3_team2} győzelem", "Összesen"],
+                    [t1_w, draws, t2_w, total],
+                    ["#2ecc71", "#f39c12", "#e74c3c", "#c8b8ff"]
+                ):
+                    with col:
+                        st.markdown(f"""
+                            <div class="stat-card">
+                                <div class="stat-label">{label}</div>
+                                <div class="stat-value" style="color:{color};font-size:26px;">{val}</div>
+                            </div>""", unsafe_allow_html=True)
+
                 st.markdown("<br>", unsafe_allow_html=True)
+                # H2H meccsek listája
+                for _, r in h2h_df.iterrows():
+                    is_t1_home = r["HomeTeam"] == t3_team1
+                    result_color = "#2ecc71" if (is_t1_home and r["FTR"]=="H") or (not is_t1_home and r["FTR"]=="A") else ("#f39c12" if r["FTR"]=="D" else "#e74c3c")
+                    result_label = "GY" if (is_t1_home and r["FTR"]=="H") or (not is_t1_home and r["FTR"]=="A") else ("D" if r["FTR"]=="D" else "V")
+                    st.markdown(f"""
+                        <div style="display:flex;align-items:center;justify-content:space-between;
+                                    background:rgba(22,16,45,0.6);border:1px solid rgba(108,63,197,0.15);
+                                    border-radius:10px;padding:10px 16px;margin-bottom:6px;font-size:14px;">
+                            <span style="color:#7766aa;min-width:100px;">{str(r["Date"])[:10]}</span>
+                            <span style="color:#fff;font-weight:600;flex:1;text-align:right;">{r["HomeTeam"]}</span>
+                            <span style="font-family:'Space Grotesk',sans-serif;font-weight:700;color:#fff;
+                                         margin:0 16px;font-size:16px;">{int(r["FTHG"])} – {int(r["FTAG"])}</span>
+                            <span style="color:#fff;font-weight:600;flex:1;">{r["AwayTeam"]}</span>
+                            <span style="background:{result_color};color:#fff;border-radius:6px;
+                                         padding:2px 8px;font-size:11px;font-weight:700;min-width:28px;text-align:center;">
+                                {result_label}
+                            </span>
+                        </div>""", unsafe_allow_html=True)
 
-                home_logo_b64 = get_team_logo_b64(lp['home'])
-                away_logo_b64 = get_team_logo_b64(lp['away'])
-                home_img = (f'<img src="data:image/png;base64,{home_logo_b64}" '
-                            f'style="width:56px;height:56px;object-fit:contain;margin-bottom:8px;">'
-                            if home_logo_b64 else '')
-                away_img = (f'<img src="data:image/png;base64,{away_logo_b64}" '
-                            f'style="width:56px;height:56px;object-fit:contain;margin-bottom:8px;">'
-                            if away_logo_b64 else '')
 
-                st.markdown(f"""
-                    <div class="match-card">
-                        <div style="text-align:center;font-size:11px;color:#7766aa;
-                                    text-transform:uppercase;letter-spacing:2px;margin-bottom:12px;">
-                            {lp['algo']} · {lp['date']}
-                        </div>
-                        <div class="match-vs-row">
-                            <div class="team-name-big" style="display:flex;flex-direction:column;align-items:center;">
-                                {home_img}{lp['home']}
-                            </div>
-                            <div class="vs-badge">VS</div>
-                            <div class="team-name-big" style="display:flex;flex-direction:column;align-items:center;">
-                                {away_img}{lp['away']}
-                            </div>
-                        </div>
-                    </div>
-                """, unsafe_allow_html=True)
-
-                hw = res["home_win_prob"]
-                dw = res["draw_prob"]
-                aw = res["away_win_prob"]
-                comp_pick = computer_pick(res)
-
-                # Egyetlen, letisztult vizualizáció a százalékos esélyeknek
-                # (a korábbi duplikált metrika-dobozok eltávolítva)
-                df_plot = pd.DataFrame({
-                    "Kimenetel": [lp["home"], "Döntetlen", lp["away"]],
-                    "Esély (%)": [hw, dw, aw]
-                })
-                fig = px.bar(
-                    df_plot, x="Kimenetel", y="Esély (%)", color="Kimenetel",
-                    color_discrete_sequence=["#e84393", "#888888", "#00e676"],
-                    template="plotly_dark",
-                    text_auto=".1f"
-                )
-                fig.update_layout(
-                    paper_bgcolor="rgba(0,0,0,0)",
-                    plot_bgcolor="rgba(14,10,32,0.6)",
-                    showlegend=False,
-                    margin=dict(t=20, b=10, l=10, r=10),
-                    font=dict(family="Inter", color="#c8b8ff"),
-                    xaxis=dict(gridcolor="rgba(108,63,197,0.15)", title=""),
-                    yaxis=dict(gridcolor="rgba(108,63,197,0.15)", title="Esély (%)"),
-                    bargap=0.35,
-                )
-                fig.update_traces(
-                    marker_line_width=0,
-                    textfont_size=13,
-                    textfont_color="white",
-                    textposition="outside"
-                )
-                st.plotly_chart(fig, use_container_width=True)
-
-                st.markdown(f"""
-                    <div class="vs-computer-box">
-                        🤖 A modell saját tippje: <b>{comp_pick}</b> — üsd meg, ha másra fogadsz és neked lesz igazad!
-                    </div>
-                """, unsafe_allow_html=True)
-
-                # ── Tippelés CSAK akkor jelenik meg, ha a kiválasztott meccs
-                #    valóban egy még le nem játszott, jövőbeli fixture.
-                is_future_match = (
-                    matched_fixture is not None
-                    and not matched_fixture['is_result']
-                    and matched_fixture['date'] >= today.strftime('%Y-%m-%d')
-                )
-
-                if is_future_match:
-                    st.markdown('<div class="section-title">🎯 Add le a tippedet!</div>', unsafe_allow_html=True)
-
-                    with st.form("tipping_form", border=False):
-                        st.markdown(
-                            f'<p style="color:#9988bb;font-size:13px;margin-bottom:10px;">'
-                            f'A mérkőzés időpontja: {matched_fixture["date"]} {matched_fixture.get("time","")}</p>',
-                            unsafe_allow_html=True
-                        )
-                        user_choice = st.radio(
-                            "Kimenetel:",
-                            options=["🏠 Hazai győzelem", "🤝 Döntetlen", "✈️ Vendég győzelem"],
-                            horizontal=True,
-                            label_visibility="collapsed"
-                        )
-                        submitted = st.form_submit_button("✅ Tipp véglegesítése")
-
-                    if submitted:
-                        clean_choice = CHOICE_MAP[user_choice]
-
-                        prof["total_tips"] += 1
-                        prof["history"].insert(0, {
-                            "date":        matched_fixture["date"],
-                            "match":       f"{lp['home']} vs {lp['away']}",
-                            "algorithm":   lp["algo"],
-                            "user_tip":    clean_choice,
-                            "computer_tip": comp_pick,
-                            "real_result": "Még nincs lejátszva",
-                            "status":      "⏳ Függőben",
-                            "xp": "+10 XP (rögzítve)",
-                            "fixture_id": matched_fixture.get("id")
-                        })
-                        prof["user_xp"] += 10
-                        while prof["user_xp"] >= 1000:
-                            prof["user_level"] += 1
-                            prof["user_xp"]    -= 1000
-                            st.balloons()
-                        save_profile(prof)
-                        st.info("⏳ Tipp elmentve! Amint lejátsszák a meccset és frissül a naptár, "
-                                "az eredmény automatikusan kiértékelődik a Profil & Napló fülön.")
-                        st.rerun()
-                else:
-                    st.markdown(
-                        '<div class="info-box">ℹ️ Ez a mérkőzés nincs a jövőbeli (még le nem játszott) meccsek '
-                        'között a naptárban, így erre csak elemzést kérhetsz, tippet nem adhatsz le. '
-                        'Válassz a <b>Forduló választó</b> módban egy jövőbeli meccset a tippeléshez!</div>',
-                        unsafe_allow_html=True
-                    )
-
-# ───────────────────────────────────────────────────────────
-#  TAB 2 – MECCSNAPTÁR & TIPPEK
-# ───────────────────────────────────────────────────────────
-with tab2:
+# ════════════════════════════════════════════════════════════
+#  TAB 4 – Meccsnaptár
+# ════════════════════════════════════════════════════════════
+with tab4:
     st.markdown(
-        '<div class="fixtures-header">📅 2025/26 Meccsnaptár</div>'
-        '<div class="fixtures-sub">A Mérkőzés Jóslás fülön, a Forduló választóval tudsz tippet leadni egy konkrét meccsre.</div>',
+        '<p style="font-family:Space Grotesk,sans-serif;font-size:22px;font-weight:700;'
+        'color:#fff;margin-bottom:4px;">📋 Lejátszandó Mérkőzések</p>'
+        '<p style="color:#7766aa;font-size:13px;margin-bottom:20px;">'
+        'Az összes közelgő mérkőzés fordulók és dátumok szerint csoportosítva.</p>',
         unsafe_allow_html=True
     )
 
-    fixtures_all, fetched_at = load_fixtures()
+    all_fixtures_t6, fx_status = load_fixtures()
+    upcoming_t6 = sorted(
+        [f for f in all_fixtures_t6 if not f.get('is_result')],
+        key=lambda f: (f['date'], f.get('time', ''))
+    )
 
-    if fetched_at:
-        try:
-            ft = datetime.datetime.fromisoformat(fetched_at)
-            ft_str = ft.strftime('%Y. %m. %d. %H:%M')
-        except Exception:
-            ft_str = fetched_at
+    if not upcoming_t6:
         st.markdown(
-            f'<div class="refresh-info">🕐 Utolsó importálás: {ft_str} (football-data.co.uk) · '
-            f'Frissítéshez az Admin felület "Meccsnaptár importálása" gombja használandó.</div>',
+            '<div class="no-fixtures">📭 Nincs elérhető közelgő mérkőzés.<br>'
+            '<span style="font-size:13px;color:#554488;">Ellenőrizd a fixtures_2627.json fájlt.</span></div>',
             unsafe_allow_html=True
         )
     else:
-        st.warning("⚠️ Még nincs importálva a meccsnaptár. Kattints az Admin felületen a '📥 Meccsnaptár importálása' gombra!")
+        # Szűrők sor
+        f1, f2, f3 = st.columns([1.5, 1.5, 3], gap="medium")
 
-    if not fixtures_all:
-        st.markdown('<div class="no-fixtures">📭 Nincs megjeleníthető meccs.</div>', unsafe_allow_html=True)
-    else:
-        filter_col1, filter_col2, filter_col3 = st.columns([1, 1, 1])
-        with filter_col1:
-            show_filter = st.selectbox(
-                "Megjelenítés:",
-                ["Összes meccs", "Csak jövőbeli", "Csak lejátszott"],
-                label_visibility="collapsed"
+        all_rounds_t6 = sorted({f['round'] for f in upcoming_t6})
+        all_teams_t6  = sorted({t for f in upcoming_t6 for t in (f['home'], f['away'])})
+
+        with f1:
+            st.markdown('<p style="color:#9988bb;font-size:12px;font-weight:600;letter-spacing:1px;'
+                        'text-transform:uppercase;margin-bottom:4px;">Forduló</p>', unsafe_allow_html=True)
+            sel_round_t6 = st.selectbox(
+                "Forduló",
+                ["Összes"] + [f"{r}. forduló" for r in all_rounds_t6],
+                label_visibility="collapsed",
+                key="t6_round"
             )
-        with filter_col2:
-            rounds_all = sorted(set(f['round'] for f in fixtures_all))
-            round_options = ["Minden forduló"] + [f"{r}. forduló" for r in rounds_all]
-            selected_round_label = st.selectbox("Forduló:", round_options, label_visibility="collapsed")
+        with f2:
+            st.markdown('<p style="color:#9988bb;font-size:12px;font-weight:600;letter-spacing:1px;'
+                        'text-transform:uppercase;margin-bottom:4px;">Csapat</p>', unsafe_allow_html=True)
+            sel_team_t6 = st.selectbox(
+                "Csapat",
+                ["Összes"] + all_teams_t6,
+                label_visibility="collapsed",
+                key="t6_team"
+            )
+        with f3:
+            tipped_ids_t6 = {h.get("fixture_id") for h in prof.get("history", [])}
+            total_upcoming = len(upcoming_t6)
+            tipped_count   = sum(1 for f in upcoming_t6
+                                 if f.get('id', f"{f['date']}_{f['home']}_{f['away']}") in tipped_ids_t6)
+            st.markdown(
+                f'<div style="padding-top:22px;font-size:13px;color:#7766aa;">'
+                f'⚽ <b style="color:#c8b8ff;">{total_upcoming}</b> mérkőzés összesen'
+                f' &nbsp;·&nbsp; ✅ <b style="color:#2ecc71;">{tipped_count}</b> tippelve</div>',
+                unsafe_allow_html=True
+            )
 
-        filtered_fx = fixtures_all
-        if show_filter == "Csak jövőbeli":
-            filtered_fx = [f for f in filtered_fx if not f['is_result']]
-        elif show_filter == "Csak lejátszott":
-            filtered_fx = [f for f in filtered_fx if f['is_result']]
-        if selected_round_label != "Minden forduló":
-            sel_r = int(selected_round_label.split('.')[0])
-            filtered_fx = [f for f in filtered_fx if f['round'] == sel_r]
+        # Szűrés alkalmazása
+        filtered_t6 = upcoming_t6
+        if sel_round_t6 != "Összes":
+            try:
+                rnum = int(sel_round_t6.split(".")[0])
+                filtered_t6 = [f for f in filtered_t6 if f['round'] == rnum]
+            except (ValueError, IndexError):
+                pass
+        if sel_team_t6 != "Összes":
+            filtered_t6 = [f for f in filtered_t6 if sel_team_t6 in (f['home'], f['away'])]
 
-        if not filtered_fx:
-            st.markdown('<div class="no-fixtures">🔍 Nincs a szűrőnek megfelelő meccs.</div>', unsafe_allow_html=True)
+        if not filtered_t6:
+            st.info("ℹ️ A szűrőknek megfelelő mérkőzés nem található.")
         else:
-            day_names = {
+            # Csoportosítás dátum szerint
+            from collections import defaultdict
+            grouped_t6 = defaultdict(list)
+            for fx in filtered_t6:
+                grouped_t6[fx['date']].append(fx)
+
+            HU_DAYS_LOCAL = {
                 'Monday': 'Hétfő', 'Tuesday': 'Kedd', 'Wednesday': 'Szerda',
                 'Thursday': 'Csütörtök', 'Friday': 'Péntek',
                 'Saturday': 'Szombat', 'Sunday': 'Vasárnap'
             }
 
-            grouped = {}
-            for fx in filtered_fx:
-                grouped.setdefault(fx['date'], []).append(fx)
-
-            for date_str in sorted(grouped.keys()):
-                day_fixtures = grouped[date_str]
+            for date_str in sorted(grouped_t6.keys()):
+                day_list = grouped_t6[date_str]
                 try:
                     d = datetime.datetime.strptime(date_str, '%Y-%m-%d')
-                    hu_day = day_names.get(d.strftime('%A'), d.strftime('%A'))
-                    rnd = day_fixtures[0]['round']
-                    date_label = f"{hu_day}, {d.strftime('%Y. %m. %d.')} · {rnd}. forduló"
+                    hu_day = HU_DAYS_LOCAL.get(d.strftime('%A'), d.strftime('%A'))
+                    rnd    = day_list[0].get('round', '')
+                    label  = f"{hu_day}, {d.strftime('%Y. %m. %d.')}" + (f" · {rnd}. forduló" if rnd else "")
                 except Exception:
-                    date_label = date_str
+                    label = date_str
 
-                st.markdown(f'<div class="fixture-day-label">📆 {date_label}</div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="fixture-day-label">📆 {label}</div>', unsafe_allow_html=True)
 
-                for fx in day_fixtures:
-                    home, away = fx['home'], fx['away']
-                    home_logo_b64 = get_team_logo_b64(home)
-                    away_logo_b64 = get_team_logo_b64(away)
+                for fx in day_list:
+                    fid        = fx.get('id', f"{fx['date']}_{fx['home']}_{fx['away']}")
+                    is_tipped  = fid in tipped_ids_t6
+                    h_img      = logo_img_tag(fx['home'], 32)
+                    a_img      = logo_img_tag(fx['away'], 32)
+                    time_str   = fx.get('time') or '--:--'
 
-                    home_img = (f'<img src="data:image/png;base64,{home_logo_b64}" style="width:32px;height:32px;object-fit:contain;">'
-                                if home_logo_b64 else '⚽')
-                    away_img = (f'<img src="data:image/png;base64,{away_logo_b64}" style="width:32px;height:32px;object-fit:contain;">'
-                                if away_logo_b64 else '⚽')
+                    tipped_badge_t6 = (
+                        '<span style="background:rgba(46,204,113,0.15);border:1px solid '
+                        'rgba(46,204,113,0.3);color:#2ecc71;border-radius:6px;padding:2px 8px;'
+                        'font-size:11px;font-weight:700;">✅ Tippelve</span>'
+                        if is_tipped else
+                        '<span style="background:rgba(108,63,197,0.12);border:1px solid '
+                        'rgba(108,63,197,0.25);color:#9b59f5;border-radius:6px;padding:2px 8px;'
+                        'font-size:11px;font-weight:700;">🎯 Tippelj!</span>'
+                    )
 
-                    if fx['is_result']:
-                        score_html = f'<div class="fixture-score">{fx["home_goals"]} – {fx["away_goals"]}</div>'
-                        badge_html = '<span class="fixture-badge-played">✓ Lejátszott</span>'
-                    else:
-                        time_disp = fx.get('time', '') or '--:--'
-                        score_html = f'<div class="fixture-score fixture-score-dash">{time_disp}</div>'
-                        badge_html = '<span class="fixture-badge-upcoming">Közelgő</span>'
-
-                    row_html = f"""
-                    <div class="fixture-row">
-                        <div class="fixture-team-block">
-                            {home_img}
-                            <span class="fixture-team-name">{home}</span>
+                    st.markdown(f"""
+                        <div class="fixture-row">
+                            <div class="fixture-team-block">
+                                {h_img}
+                                <span class="fixture-team-name">{fx['home']}</span>
+                            </div>
+                            <div style="display:flex;flex-direction:column;align-items:center;gap:4px;min-width:80px;">
+                                <div style="font-family:'Space Grotesk',sans-serif;font-size:13px;
+                                            font-weight:700;color:#7766aa;">{time_str}</div>
+                                <div style="background:rgba(108,63,197,0.25);border:1px solid rgba(108,63,197,0.4);
+                                            border-radius:6px;padding:2px 10px;font-weight:700;
+                                            color:#9b59f5;font-size:12px;">VS</div>
+                            </div>
+                            <div class="fixture-team-block" style="justify-content:flex-end;">
+                                <span class="fixture-team-name" style="text-align:right;">{fx['away']}</span>
+                                {a_img}
+                            </div>
+                            <div style="margin-left:16px;min-width:110px;text-align:right;">
+                                {tipped_badge_t6}
+                            </div>
                         </div>
-                        {score_html}
-                        <div class="fixture-team-block" style="justify-content:flex-end;">
-                            <span class="fixture-team-name" style="text-align:right;">{away}</span>
-                            {away_img}
-                        </div>
-                        <div style="margin-left:16px;min-width:100px;text-align:right;">
-                            {badge_html}
-                        </div>
-                    </div>
-                    """
-                    st.markdown(row_html, unsafe_allow_html=True)
+                    """, unsafe_allow_html=True)
 
-                    if not fx['is_result']:
-                        tip_key = f"tip_fixture_{fx.get('id', date_str + home + away)}"
-                        if st.button(f"🎯 Tippeljünk erre: {home} vs {away}", key=tip_key):
-                            st.session_state.last_prediction = {
-                                "home": home, "away": away, "algo": algo,
-                                "date": fx['date'], "fixture": fx
-                            }
-                            st.success(f"✅ Most már a **Mérkőzés Jóslás** fülön kattints az 'Esélyek kiszámítása' gombra!")
-
-# ───────────────────────────────────────────────────────────
-#  TAB 3 – TABELLA
-# ───────────────────────────────────────────────────────────
-with tab3:
-    st.markdown(
-        '<p style="font-family:Space Grotesk,sans-serif;font-size:20px;font-weight:700;'
-        'color:#fff;margin-bottom:16px;">📊 Premier League Rangsor</p>',
-        unsafe_allow_html=True
-    )
-
-    standings = pd.DataFrame()
+# ════════════════════════════════════════════════════════════
+#  TAB 5 – TABELLA
+# ════════════════════════════════════════════════════════════
+with tab5:
+    st.markdown('<p style="font-family:Space Grotesk,sans-serif;font-size:20px;font-weight:700;'
+                'color:#fff;margin-bottom:16px;">📊 Premier League Rangsor</p>', unsafe_allow_html=True)
     try:
         standings = db.con.execute(
-            "SELECT * FROM league_standings ORDER BY points DESC, (gf-ga) DESC"
-        ).df()
-    except:
-        pass
+            "SELECT * FROM league_standings ORDER BY points DESC,(gf-ga) DESC").df()
+    except Exception:
+        standings = pd.DataFrame()
 
     if standings.empty:
         st.warning("Nincs elérhető rangsori adat.")
     else:
         standings.index = range(1, len(standings) + 1)
         standings = standings.reset_index().rename(columns={
-            "index": "Hely", "team_name": "Csapat", "points": "Pont",
-            "played": "Meccs", "won": "GY", "draw": "D", "lost": "V",
-            "gf": "RG", "ga": "KG"
-        })
-        standings["GK"] = standings["RG"] - standings["KG"]
-        standings["GK_disp"] = standings["GK"].apply(lambda x: f"+{x}" if x > 0 else str(x))
-
-        show_full = st.checkbox("Részletes nézet (összes statisztika)", key="standings_full")
-        cols = ["Hely", "Csapat", "Pont", "Meccs", "GY", "D", "V", "GK_disp"]
+            "index": "Hely", "team_name": "Csapat", "points": "Pont", "played": "Meccs",
+            "won": "GY", "draw": "D", "lost": "V", "gf": "RG", "ga": "KG"})
+        gk = standings["RG"] - standings["KG"]
+        standings["GK"] = gk.apply(lambda x: f"+{x}" if x > 0 else str(x))
+        show_full = st.checkbox("Részletes nézet", key="standings_full")
+        cols = ["Hely", "Csapat", "Pont", "Meccs", "GY", "D", "V", "GK"]
         if show_full:
-            cols = ["Hely", "Csapat", "Pont", "Meccs", "GY", "D", "V", "RG", "KG", "GK_disp"]
+            cols = ["Hely", "Csapat", "Pont", "Meccs", "GY", "D", "V", "RG", "KG", "GK"]
+        render_standings_table(standings[cols])
 
-        df_final = standings[cols].rename(columns={"GK_disp": "GK"})
-        table_html = df_final.to_html(index=False, border=0)
-
-        stadium_html = f"""
-        <div class="standings-wrap">
-            <div class="standings-bg"></div>
-            <div class="standings-overlay"></div>
-            <div class="standings-content">
-                <style>
-                    .standings-content table {{ width:100%;border-collapse:collapse;color:white; }}
-                    .standings-content th {{
-                        text-align:left;padding:10px 12px;
-                        background:rgba(255,255,255,0.04);
-                        border-bottom:1px solid rgba(255,255,255,0.12);
-                        text-transform:uppercase;font-size:10px;letter-spacing:1.5px;color:#9988bb;
-                    }}
-                    .standings-content th:first-child,
-                    .standings-content td:first-child {{
-                        width:42px;text-align:center;padding-left:8px;padding-right:4px;
-                    }}
-                    .standings-content td {{
-                        padding:10px 12px;border-bottom:1px solid rgba(255,255,255,0.04);font-size:14px;
-                    }}
-                    .standings-content tr:hover td {{ background:rgba(108,63,197,0.12); }}
-                    /* A színes pozíció-jelző sáv közvetlenül a Hely oszlopon, légüres tér nélkül */
-                    .standings-content tr td:first-child {{
-                        border-left:4px solid transparent;
-                    }}
-                    .standings-content tr:nth-child(-n+5) td:first-child {{ border-left-color:#00bcd4; }}
-                    .standings-content tr:nth-child(6) td:first-child,
-                    .standings-content tr:nth-child(7) td:first-child {{ border-left-color:#ff9800; }}
-                    .standings-content tr:nth-child(8) td:first-child {{ border-left-color:#4caf50; }}
-                    .standings-content tr:nth-last-child(-n+3) td:first-child {{ border-left-color:#f44336; }}
-                    .legend {{
-                        display:flex;gap:16px;flex-wrap:wrap;margin-top:16px;
-                        padding-top:14px;border-top:1px solid rgba(255,255,255,0.08);
-                        font-size:12px;color:#9988bb;
-                    }}
-                    .legend-item {{ display:flex;align-items:center;gap:6px; }}
-                    .ldot {{ width:10px;height:10px;border-radius:2px;flex-shrink:0; }}
-                </style>
-                {table_html}
-                <div class="legend">
-                    <div class="legend-item"><div class="ldot" style="background:#00bcd4;"></div>Bajnokok Ligája</div>
-                    <div class="legend-item"><div class="ldot" style="background:#ff9800;"></div>Európa Liga</div>
-                    <div class="legend-item"><div class="ldot" style="background:#4caf50;"></div>Konferencia Liga</div>
-                    <div class="legend-item"><div class="ldot" style="background:#f44336;"></div>Kiesőzóna</div>
-                </div>
-            </div>
-        </div>
-        """
-        st.html(stadium_html)
-
-# ───────────────────────────────────────────────────────────
-#  TAB 4 – PROFIL & NAPLÓ (összevonva)
-# ───────────────────────────────────────────────────────────
-with tab4:
-    # ── automatikus kiértékelés: a függőben lévő tippek közül, amikre
-    #    a naptárban már van végeredmény, kiértékeljük és XP-t adunk ──
+# ════════════════════════════════════════════════════════════
+#  TAB 6 – PROFIL & NAPLÓ
+# ════════════════════════════════════════════════════════════
+with tab6:
+    # Automatikus kiértékelés a fixtures alapján
     fixtures_all, _ = load_fixtures()
-    fixtures_by_match = {}
-    for f in fixtures_all:
-        if f['is_result']:
-            fixtures_by_match.setdefault((f['home'], f['away'], f['date']), f)
-
+    done_map = {(f['home'], f['away'], f['date']): f for f in fixtures_all if f.get('is_result')}
     changed = False
+
     for h in prof["history"]:
-        if h.get("status") == "⏳ Függőben":
-            try:
-                home, away = h["match"].split(" vs ")
-            except ValueError:
-                continue
-            fx = fixtures_by_match.get((home, away, h["date"]))
-            if fx:
-                actual = OUTCOME_LABELS[fx['result']]
-                is_correct = (h["user_tip"] == actual)
-                comp_correct = (h.get("computer_tip") == actual)
+        if h.get("status") != "⏳ Függőben":
+            continue
+        try:
+            home, away = h["match"].split(" vs ", 1)
+        except ValueError:
+            continue
+        fx = done_map.get((home, away, h["date"]))
+        if not fx:
+            continue
 
-                base_xp = 250 if is_correct else 50
-                bonus = 0
-                if is_correct and not comp_correct:
-                    bonus = 150
-                    prof["beat_computer"] = prof.get("beat_computer", 0) + 1
-                xp_earned = base_xp + bonus
+        actual     = OUTCOME_LABELS[fx['result']]
+        is_correct = h["user_tip"] == actual
+        comp_ok    = h.get("computer_tip") == actual
+        base_xp    = 250 if is_correct else 50
+        bonus      = 150 if (is_correct and not comp_ok) else 0
+        xp_earned  = base_xp + bonus
 
-                if is_correct:
-                    prof["correct_tips"] += 1
-                    prof["current_streak"] += 1
-                    if prof["current_streak"] > prof["max_streak"]:
-                        prof["max_streak"] = prof["current_streak"]
-                else:
-                    prof["current_streak"] = 0
+        if is_correct:
+            prof["correct_tips"]  += 1
+            prof["current_streak"] += 1
+            prof["max_streak"] = max(prof["max_streak"], prof["current_streak"])
+            if bonus:
+                prof["beat_computer"] = prof.get("beat_computer", 0) + 1
+        else:
+            prof["current_streak"] = 0
+        add_xp(prof, xp_earned)
 
-                prof["user_xp"] += xp_earned
-                while prof["user_xp"] >= 1000:
-                    prof["user_level"] += 1
-                    prof["user_xp"] -= 1000
+        extra, notes = 0, []
+        if h.get("score_tip") and fx.get("home_goals") is not None:
+            if h["score_tip"] == f"{fx['home_goals']}-{fx['away_goals']}":
+                extra += 300
+                notes.append("🎯 Pontos eredmény!")
+        if h.get("btts_tip") and fx.get("home_goals") is not None:
+            real_btts = "Igen" if fx["home_goals"] > 0 and fx["away_goals"] > 0 else "Nem"
+            if h["btts_tip"] == real_btts:
+                extra += 100
+                notes.append("🤝 BTTS eltalálva!")
+        if extra:
+            add_xp(prof, extra)
+            xp_earned += extra
 
-                h["real_result"] = actual
-                status = "✅ Nyertes" if is_correct else "❌ Vesztes"
-                if is_correct and not comp_correct:
-                    status += " · 🤖 Gépet vert!"
-                h["status"] = status
-                h["xp"] = f"+{xp_earned} XP"
-                changed = True
+        h["real_result"] = actual
+        h["status"] = (("✅ Nyertes" if is_correct else "❌ Vesztes")
+                       + (" · 🤖 Gépet vert!" if bonus else "")
+                       + (" · " + " · ".join(notes) if notes else ""))
+        h["xp"]    = f"+{xp_earned} XP"
+        changed    = True
 
     if changed:
         save_profile(prof)
 
-    # ── PROFIL FEJLÉC ──
-    col_prof, col_stats = st.columns([1, 2.2], gap="large")
-    with col_prof:
-        xp_pct = min(100, int(prof["user_xp"] / 1000 * 100))
-        st.markdown(f"""
-            <div class="profile-card">
-                <div class="profile-avatar">👤</div>
-                <div class="profile-name">{prof['username']}</div>
-                <div><span class="badge-analyst">Analyst Pro</span></div>
-                <div class="level-label">Jelenlegi szint</div>
-                <div class="level-value">{prof['user_level']}</div>
-                <div class="xp-bar-bg">
-                    <div class="xp-bar-fill" style="width:{xp_pct}%;"></div>
-                </div>
-                <div class="xp-text">📈 {prof['user_xp']} / 1000 XP</div>
-            </div>
-        """, unsafe_allow_html=True)
-
-    with col_stats:
-        win_rate = int(prof["correct_tips"] / prof["total_tips"] * 100) if prof["total_tips"] > 0 else 0
-        s1, s2, s3, s4 = st.columns(4)
-        with s1:
-            st.markdown(f"""
-                <div class="stat-card">
-                    <div class="stat-label">Találati arány</div>
-                    <div class="stat-value" style="color:#00cec9;">{win_rate}%</div>
-                    <div class="stat-sub">Összes tipp: {prof['total_tips']}</div>
-                </div>
-            """, unsafe_allow_html=True)
-        with s2:
-            st.markdown(f"""
-                <div class="stat-card">
-                    <div class="stat-label">Helyes tippek</div>
-                    <div class="stat-value" style="color:#2ecc71;">{prof['correct_tips']}</div>
-                    <div class="stat-sub">sikeres predikció</div>
-                </div>
-            """, unsafe_allow_html=True)
-        with s3:
-            st.markdown(f"""
-                <div class="stat-card">
-                    <div class="stat-label">Rekord széria</div>
-                    <div class="stat-value" style="color:#e17055;">{prof['max_streak']} 🔥</div>
-                    <div class="stat-sub">Aktuális: {prof['current_streak']}</div>
-                </div>
-            """, unsafe_allow_html=True)
-        with s4:
-            st.markdown(f"""
-                <div class="stat-card">
-                    <div class="stat-label">Gép legyőzve</div>
-                    <div class="stat-value" style="color:#9b59f5;">{prof.get('beat_computer', 0)} 🤖</div>
-                    <div class="stat-sub">olyankor, ha a gép tévedett</div>
-                </div>
-            """, unsafe_allow_html=True)
+    col_p, col_s = st.columns([1, 2.2], gap="large")
+    with col_p:
+        render_profile_card(prof)
+    with col_s:
+        render_stat_cards(prof)
 
     st.markdown("<br>", unsafe_allow_html=True)
-    st.markdown(
-        '<div class="history-header">🗂️ Tippelői napló</div>'
-        '<div class="history-sub">Az összes rögzített tipped, a gép tippje, és a valós kimenetel.</div>',
-        unsafe_allow_html=True
-    )
+    st.markdown('<div class="history-header">🗂️ Tippelői napló</div>'
+                '<div class="history-sub">Tippjeid, a gép tippje, BTTS / pontos eredmény és a valós kimenetel.</div>',
+                unsafe_allow_html=True)
 
     history = prof.get("history", [])
-
     if not history:
-        st.info("ℹ️ Még egyetlen tipped sincs elmentve. Menj a **Mérkőzés Jóslás** fülre, és add le az első tippedet "
-                "egy jövőbeli meccsre!")
+        st.info("ℹ️ Még nincs tipped. Menj a **🎯 Tippelés fordulónként** fülre!")
     else:
-        filter_col, _ = st.columns([1, 3])
-        with filter_col:
-            filter_status = st.selectbox(
-                "Szűrés státuszra:",
-                ["Összes", "✅ Nyertes", "❌ Vesztes", "⏳ Függőben"],
-                label_visibility="collapsed"
-            )
-
-        filtered = history if filter_status == "Összes" else [
-            h for h in history if filter_status in h.get("status", "")
-        ]
-
-        if not filtered:
+        filt = st.selectbox("Szűrés:", ["Összes", "✅ Nyertes", "❌ Vesztes", "⏳ Függőben"],
+                            label_visibility="collapsed")
+        rows = history if filt == "Összes" else [h for h in history if filt in h.get("status", "")]
+        if not rows:
             st.info("Nincs a szűrőnek megfelelő tipped.")
         else:
-            df_hist = pd.DataFrame(filtered)
-            col_map = {
-                "date":         "Dátum",
-                "match":        "Mérkőzés",
-                "algorithm":    "Algoritmus",
-                "user_tip":     "Leadott tipped",
-                "computer_tip": "Gép tippje",
-                "real_result":  "Valós eredmény",
-                "status":       "Státusz",
-                "xp":           "Szerzett XP"
-            }
-            existing_cols = [c for c in col_map if c in df_hist.columns]
-            df_show = df_hist[existing_cols].rename(columns=col_map)
-
-            st.dataframe(
-                df_show,
-                use_container_width=True,
-                hide_index=True,
-                column_config={
-                    "Státusz": st.column_config.TextColumn(width="small"),
-                    "Szerzett XP": st.column_config.TextColumn(width="small"),
-                }
-            )
+            col_map = {"date": "Dátum", "match": "Mérkőzés", "algorithm": "Algoritmus",
+                       "user_tip": "Tipped", "computer_tip": "Gép tippje",
+                       "score_tip": "Eredmény tipp", "btts_tip": "BTTS tipp",
+                       "real_result": "Valós eredmény", "status": "Státusz", "xp": "XP"}
+            df_h    = pd.DataFrame(rows)
+            df_show = df_h[[c for c in col_map if c in df_h.columns]].rename(columns=col_map)
+            st.dataframe(df_show, use_container_width=True, hide_index=True,
+                         column_config={"Státusz": st.column_config.TextColumn(width="medium"),
+                                        "XP":      st.column_config.TextColumn(width="small")})
 
         if len(history) >= 3:
-            st.markdown("<br>", unsafe_allow_html=True)
-            st.markdown(
-                '<p style="font-family:Space Grotesk,sans-serif;font-weight:700;'
-                'color:#c8b8ff;font-size:15px;">📈 Teljesítmény trend</p>',
-                unsafe_allow_html=True
-            )
-            running_correct = 0
-            running_total   = 0
-            trend_data      = []
-            for i, h in enumerate(reversed(history)):
-                running_total += 1
-                if "✅" in h.get("status", ""):
-                    running_correct += 1
-                rate = round(running_correct / running_total * 100, 1)
-                trend_data.append({"Tipp #": running_total, "Találati arány (%)": rate})
 
-            df_trend = pd.DataFrame(trend_data)
-            fig2 = px.line(
-                df_trend, x="Tipp #", y="Találati arány (%)",
-                template="plotly_dark",
-                markers=True
-            )
-            fig2.update_traces(
-                line_color="#9b59f5",
-                marker=dict(color="#9b59f5", size=7, line=dict(color="#fff", width=1.5))
-            )
-            fig2.update_layout(
-                paper_bgcolor="rgba(0,0,0,0)",
-                plot_bgcolor="rgba(14,10,32,0.6)",
-                margin=dict(t=10, b=10, l=10, r=10),
-                font=dict(family="Inter", color="#c8b8ff"),
-                xaxis=dict(gridcolor="rgba(108,63,197,0.15)"),
-                yaxis=dict(gridcolor="rgba(108,63,197,0.15)", range=[0, 105]),
-                height=250
-            )
-            st.plotly_chart(fig2, use_container_width=True)
+            st.markdown('<p style="font-family:Space Grotesk,sans-serif;font-weight:700;'
+                        'color:#c8b8ff;font-size:15px;margin-top:20px;">📈 Teljesítmény trend</p>',
+                        unsafe_allow_html=True)
+            corr = tot = 0
+            trend = []
+            for h in reversed(history):
+                tot += 1
+                if "✅" in h.get("status", ""):
+                    corr += 1
+                trend.append({"Tipp #": tot, "Találati arány (%)": round(corr / tot * 100, 1)})
+            fig = px.line(pd.DataFrame(trend), x="Tipp #", y="Találati arány (%)",
+                          template="plotly_dark", markers=True)
+            fig.update_traces(line_color="#9b59f5",
+                              marker=dict(color="#9b59f5", size=7, line=dict(color="#fff", width=1.5)))
+            fig.update_layout(paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(14,10,32,0.6)",
+                              margin=dict(t=10, b=10, l=10, r=10), height=250,
+                              font=dict(family="Inter", color="#c8b8ff"),
+                              xaxis=dict(gridcolor="rgba(108,63,197,0.15)"),
+                              yaxis=dict(gridcolor="rgba(108,63,197,0.15)", range=[0, 105]))
+            st.plotly_chart(fig, use_container_width=True)

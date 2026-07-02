@@ -399,10 +399,11 @@ class XGBoostModel:
     # Predikció
     # ─────────────────────────────────────────────
     def predict(self, home_team, away_team, date=None, elo_info=None):
-        print(f"🔮 PREDIKCIÓ FUT - Dátum: {date} (Típus: {type(date)})")
-        if date is None:
-            date = datetime.now().strftime("%Y-%m-%d")
-        row = self.build_feature_row(home_team, away_team, date, elo_info)
+        today = datetime.now().strftime("%Y-%m-%d")
+        # Ha a meccs dátuma a jövőben van, a statisztikákat a mai napig számítjuk
+        # (nincs értelme jövőbeli dátumra keresni, mert az adatbázisban nincs adat)
+        stats_date = date if date and date <= today else today
+        row = self.build_feature_row(home_team, away_team, stats_date, elo_info)
         if row is None:
             return None
         X_input = np.array([row])
