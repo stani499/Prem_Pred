@@ -13,7 +13,7 @@ from view.ui_components import (
     render_header, render_sidebar_profile, render_profile_card,
     render_stat_cards, render_match_card,
     render_extended_markets, render_fixtures_grouped,
-    render_standings_table, render_tipping_match_card,
+    render_standings_table, render_tipping_match_card
 )
 
 # ════════════════════════════════════════════════════════════
@@ -41,39 +41,37 @@ def load_fixtures() -> tuple[list, str]:
         with open(FIXTURES_FILE, encoding='utf-8') as f:
             data = json.load(f)
 
-        # Kezeli mind a {fetched_at, fixtures:[...]} formátumot,
-        # mind a sima lista formátumot, mind a CSV-stílusú kulcsokat
         raw_fixtures = data if isinstance(data, list) else data.get('fixtures', [])
 
         clean = []
         for fx in raw_fixtures:
-            # Dátum kinyerése (ISO string vagy datetime-os mező)
             raw_date = fx.get('Date', fx.get('date', ''))
             raw_date_str = str(raw_date)
             date_part = raw_date_str.split(' ')[0] if raw_date_str else ''
             time_part = raw_date_str.split(' ')[1] if ' ' in raw_date_str else fx.get('time', '')
 
-            # is_result: ha a JSON-ban van, használjuk; alapértelmezés False
             is_result = fx.get('is_result', False)
-
-            # Eredmény mezők
             home_goals = fx.get('home_goals', None)
             away_goals = fx.get('away_goals', None)
             result     = fx.get('result', None)
 
-            # Forduló
             round_raw = fx.get('Round Number', fx.get('round', 1))
             try:
                 round_num = int(round_raw)
             except (ValueError, TypeError):
                 round_num = 1
 
+            raw_home = fx.get('Home Team', fx.get('home', ''))
+            raw_away = fx.get('Away Team', fx.get('away', ''))
+            home_mapped = get_db().team_mapping.get(raw_home, raw_home)
+            away_mapped = get_db().team_mapping.get(raw_away, raw_away)
+
             clean.append({
                 'id':         str(fx.get('Match Number', fx.get('id', ''))),
                 'date':       date_part,
                 'time':       time_part,
-                'home':       fx.get('Home Team', fx.get('home', '')),
-                'away':       fx.get('Away Team', fx.get('away', '')),
+                'home':       home_mapped,
+                'away':       away_mapped,
                 'round':      round_num,
                 'is_result':  is_result,
                 'home_goals': home_goals,
@@ -103,7 +101,6 @@ def _db_has_data() -> bool:
         return False
 
 def _safe_predict(home, away, algorithm, date):
-    """Biztonságos predict wrapper – None-t ad vissza hiba esetén."""
     try:
         return predictor.get_prediction(home, away, algorithm=algorithm,
                                         mode="avg_goals", prediction_date=date)
@@ -229,11 +226,11 @@ except Exception:
 # ════════════════════════════════════════════════════════════
 render_header()
 tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
-    "🔮 Mérkőzés Jóslás",
-    "🎯 Tippelés fordulónként",
-    "📊 Csapatok",
-    "📅 Meccsnaptár",
-    "👤 Aktuális Tabella",
+    "🔮 Fejlesztési felület",
+    "🎯 Tippjáték",
+    "📊 Eredmények",
+    "📅 Meccsek",
+    "👤 Tabella",
     "📋 Profil & Napló",
 ])
 
@@ -304,11 +301,9 @@ with tab2:
         key=lambda f: (f['date'], f.get('time', ''))
     )
 
-    # Session state a master-detail navigációhoz
     if "t2_selected_id" not in st.session_state:
         st.session_state.t2_selected_id = None
 
-    # ════ LISTA NÉZET ════
     if st.session_state.t2_selected_id is None:
         st.markdown(
             '<p style="font-family:Space Grotesk,sans-serif;font-size:22px;font-weight:700;'
@@ -361,9 +356,8 @@ with tab2:
                     fid = fx.get('id', f"{fx['date']}_{fx['home']}_{fx['away']}")
                     is_tipped = fid in tipped_ids
 
-                    # Dátum szabványosítása (hogy a modellek biztosan megértsék)
                     raw_date = str(fx['date']).split(' ')[0]
-                    if '/' in raw_date:  # Ha DD/MM/YYYY formátumban maradt volna
+                    if '/' in raw_date:
                         parts = raw_date.split('/')
                         if len(parts) == 3 and len(parts[2]) == 4:
                             raw_date = f"{parts[2]}-{parts[1]}-{parts[0]}"
@@ -378,70 +372,97 @@ with tab2:
                     )
 
                     with col:
-                        # Kártya: dátum középen, logók középen, profi elválasztás
                         date_str = fx['date']
                         time_str = fx.get('time', '') or ''
-                        tipped_badge = ('<span style="color:#2ecc71;font-size:10px;">🟢 Tippelve</span>'
-                                        if is_tipped else '<span style="min-height:14px;display:block;"></span>')
 
-                        # Fejléc: dátum + opcionális tipped jelző
-                        st.markdown(
-                            '<div style="background:linear-gradient(160deg,#1a1035,#110c28);'
-                            'border:1px solid rgba(108,63,197,0.35);border-radius:14px 14px 0 0;'
-                            'padding:10px 0 8px;text-align:center;">'
-                            f'<div style="font-size:13px;font-weight:700;color:#c8b8ff;">📅 {date_str}&nbsp;&nbsp;{time_str}</div>'
-                            f'<div style="margin-top:3px;">{tipped_badge}</div>'
-                            '</div>',
-                            unsafe_allow_html=True)
+                        h_logo_html = (
+                            f'<img src="data:image/png;base64,{h_b64}" '
+                            f'style="width:60px;height:60px;object-fit:contain;display:block;">'
+                            if h_b64 else '<span style="font-size:36px;">⚽</span>'
+                        )
+                        a_logo_html = (
+                            f'<img src="data:image/png;base64,{a_b64}" '
+                            f'style="width:60px;height:60px;object-fit:contain;display:block;">'
+                            if a_b64 else '<span style="font-size:36px;">⚽</span>'
+                        )
 
-                        # Csapatok + VS — logó középre columns trükkel
-                        ci1, ci2, ci3 = col.columns([5, 3, 5])
-                        with ci1:
-                            _a, _b, _c = ci1.columns([1, 3, 1])
-                            with _b:
-                                if h_b64:
-                                    st.image(f"data:image/png;base64,{h_b64}", use_container_width=True)
-                            st.markdown(
-                                f'<div style="font-size:12px;font-weight:700;color:#fff;'
-                                f'font-family:Space Grotesk,sans-serif;text-align:center;margin-top:2px;">{fx["home"]}</div>',
-                                unsafe_allow_html=True)
-                        with ci2:
-                            st.markdown(
-                                '<div style="text-align:center;padding-top:14px;">'
-                                '<span style="background:rgba(108,63,197,0.25);border:1px solid rgba(108,63,197,0.45);'
-                                'border-radius:8px;padding:5px 10px;font-weight:700;color:#9b59f5;font-size:13px;">'
-                                'VS</span></div>',
-                                unsafe_allow_html=True)
-                        with ci3:
-                            _a, _b, _c = ci3.columns([1, 3, 1])
-                            with _b:
-                                if a_b64:
-                                    st.image(f"data:image/png;base64,{a_b64}", use_container_width=True)
-                            st.markdown(
-                                f'<div style="font-size:12px;font-weight:700;color:#fff;'
-                                f'font-family:Space Grotesk,sans-serif;text-align:center;margin-top:2px;">{fx["away"]}</div>',
-                                unsafe_allow_html=True)
+                        tipped_badge_html = (
+                            '<span style="background:rgba(46,204,113,0.18);border:1px solid rgba(46,204,113,0.35);'
+                            'color:#2ecc71;border-radius:20px;padding:2px 10px;font-size:11px;font-weight:700;">'
+                            '✅ Tippelve</span>'
+                            if is_tipped else
+                            '<span style="background:rgba(108,63,197,0.18);border:1px solid rgba(108,63,197,0.35);'
+                            'color:#9b59f5;border-radius:20px;padding:2px 10px;font-size:11px;font-weight:700;">'
+                            '🎯 Tippelj!</span>'
+                        )
 
-                        # Alsó lezáró sáv + elválasztó margó
-                        st.markdown(
-                            '<div style="background:linear-gradient(160deg,#1a1035,#110c28);'
-                            'border:1px solid rgba(108,63,197,0.35);border-top:none;'
-                            'border-radius:0 0 14px 14px;height:12px;margin-bottom:14px;"></div>',
-                            unsafe_allow_html=True)
-                        # 3. Alsó lezáró sáv
-                        st.markdown(
-                            '<div style="background:linear-gradient(160deg,#1a1035,#110c28);'
-                            'border:1px solid rgba(108,63,197,0.35);border-top:none;'
-                            'border-radius:0 0 14px 14px;height:12px;margin-bottom:10px;"></div>',
-                            unsafe_allow_html=True)
-
+                        st.markdown(f"""
+                        <div style="
+                            background: linear-gradient(160deg, #1c1240 0%, #110c28 100%);
+                            border: 1px solid rgba(108,63,197,0.38);
+                            border-radius: 18px;
+                            padding: 18px 16px 16px;
+                            margin-bottom: 4px;
+                            box-shadow: 0 6px 28px rgba(0,0,0,0.45);
+                        ">
+                            <!-- Header row -->
+                            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
+                                <span style="
+                                    font-size:12px;color:#8877bb;
+                                    background:rgba(108,63,197,0.12);border:1px solid rgba(108,63,197,0.22);
+                                    border-radius:8px;padding:3px 10px;letter-spacing:0.5px;font-weight:600;
+                                ">📅 {date_str} {time_str}</span>
+                                {tipped_badge_html}
+                            </div>
+                            <!-- Teams row -->
+                            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                                <!-- Home -->
+                                <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:10px;">
+                                    <div style="
+                                        width:72px;height:72px;
+                                        background:rgba(255,255,255,0.04);
+                                        border:1px solid rgba(108,63,197,0.2);
+                                        border-radius:50%;
+                                        display:flex;align-items:center;justify-content:center;
+                                        padding:6px;
+                                    ">{h_logo_html}</div>
+                                    <span style="
+                                        font-family:'Space Grotesk',sans-serif;
+                                        font-weight:700;font-size:14px;color:#fff;
+                                        text-align:center;line-height:1.25;
+                                    ">{fx['home']}</span>
+                                </div>
+                                <!-- VS -->
+                                <div style="
+                                    background:rgba(108,63,197,0.22);border:1px solid rgba(108,63,197,0.4);
+                                    border-radius:10px;padding:6px 14px;
+                                    font-weight:700;color:#9b59f5;font-size:13px;flex-shrink:0;
+                                ">VS</div>
+                                <!-- Away -->
+                                <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:10px;">
+                                    <div style="
+                                        width:72px;height:72px;
+                                        background:rgba(255,255,255,0.04);
+                                        border:1px solid rgba(108,63,197,0.2);
+                                        border-radius:50%;
+                                        display:flex;align-items:center;justify-content:center;
+                                        padding:6px;
+                                    ">{a_logo_html}</div>
+                                    <span style="
+                                        font-family:'Space Grotesk',sans-serif;
+                                        font-weight:700;font-size:14px;color:#fff;
+                                        text-align:center;line-height:1.25;
+                                    ">{fx['away']}</span>
+                                </div>
+                            </div>
+                        </div>
+                        """, unsafe_allow_html=True)
 
                         btn_label = "✅ Tippelve · Részletek" if is_tipped else "🔮 Elemzés & Tippelés"
                         if st.button(btn_label, key=f"tip_open_{fid}", use_container_width=True):
                             st.session_state.t2_selected_id = fid
                             st.rerun()
 
-    # ════ RÉSZLET NÉZET ════
     else:
         fid = st.session_state.t2_selected_id
         fx  = next(
@@ -529,7 +550,6 @@ with tab3:
 
         st.markdown("<br>", unsafe_allow_html=True)
 
-        # ── Forma sáv helper ──
         def get_form(team, season, n=10):
             safe = team.replace("'", "''")
             df = db.con.execute(f"""
@@ -574,7 +594,6 @@ with tab3:
                     "gf": int(gf), "ga": int(ga), "pts": won*3+drew,
                     "xg_for": round(xg_for/played,2), "xg_ag": round(xg_ag/played,2)}
 
-        # ── 1. CSAPAT FORMA & STATISZTIKA ──
         form1 = get_form(t3_team1, t3_season)
         stats1 = get_team_stats(t3_team1, t3_season)
 
@@ -608,7 +627,6 @@ with tab3:
         else:
             st.info(f"Nincs adat {t3_team1} csapathoz a {t3_season} szezonban.")
 
-        # ── 2. H2H (csak ha két csapat van kiválasztva) ──
         if t3_team2 != "—":
             st.markdown("<br>", unsafe_allow_html=True)
             st.markdown(f'<div class="section-title">⚔️ Egymás elleni mérleg — {t3_team1} vs {t3_team2}</div>', unsafe_allow_html=True)
@@ -638,7 +656,6 @@ with tab3:
                             </div>""", unsafe_allow_html=True)
 
                 st.markdown("<br>", unsafe_allow_html=True)
-                # H2H meccsek listája
                 for _, r in h2h_df.iterrows():
                     is_t1_home = r["HomeTeam"] == t3_team1
                     result_color = "#2ecc71" if (is_t1_home and r["FTR"]=="H") or (not is_t1_home and r["FTR"]=="A") else ("#f39c12" if r["FTR"]=="D" else "#e74c3c")
@@ -684,7 +701,6 @@ with tab4:
             unsafe_allow_html=True
         )
     else:
-        # Szűrők sor
         f1, f2, f3 = st.columns([1.5, 1.5, 3], gap="medium")
 
         all_rounds_t6 = sorted({f['round'] for f in upcoming_t6})
@@ -720,7 +736,6 @@ with tab4:
                 unsafe_allow_html=True
             )
 
-        # Szűrés alkalmazása
         filtered_t6 = upcoming_t6
         if sel_round_t6 != "Összes":
             try:
@@ -734,7 +749,6 @@ with tab4:
         if not filtered_t6:
             st.info("ℹ️ A szűrőknek megfelelő mérkőzés nem található.")
         else:
-            # Csoportosítás dátum szerint
             from collections import defaultdict
             grouped_t6 = defaultdict(list)
             for fx in filtered_t6:
@@ -829,7 +843,6 @@ with tab5:
 #  TAB 6 – PROFIL & NAPLÓ
 # ════════════════════════════════════════════════════════════
 with tab6:
-    # Automatikus kiértékelés a fixtures alapján
     fixtures_all, _ = load_fixtures()
     done_map = {(f['home'], f['away'], f['date']): f for f in fixtures_all if f.get('is_result')}
     changed = False

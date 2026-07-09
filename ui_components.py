@@ -12,7 +12,6 @@ import plotly.graph_objects as go
 # ─── Csapatlogó adatok ───────────────────────────────────
 LOGO_FOLDER = "kepek/csapatkepek/64x64"
 TEAM_LOGO_FILES = {
-    # Premier League csapatok
     'Arsenal': 'arsenal.football-logos.cc.png',
     'Aston Villa': 'aston-villa.football-logos.cc.png',
     'Bournemouth': 'bournemouth.football-logos.cc.png',
@@ -54,7 +53,6 @@ HU_DAYS = {
     'Saturday': 'Szombat', 'Sunday': 'Vasárnap'
 }
 
-# ─── Fájlkezelő segédfüggvények ──────────────────────────
 def file_to_b64(path: str) -> str:
     try:
         with open(path, "rb") as f:
@@ -72,7 +70,6 @@ def logo_img_tag(team: str, size: int = 40) -> str:
             f'style="width:{size}px;height:{size}px;object-fit:contain;vertical-align:middle;">'
             if b else "⚽")
 
-# ─── CSS injektálás ──────────────────────────────────────
 def inject_css(bg_path: str = "kepek/gyep.jpg"):
     bg = file_to_b64(bg_path)
     bg_style = (
@@ -92,7 +89,6 @@ def inject_css(bg_path: str = "kepek/gyep.jpg"):
         unsafe_allow_html=True
     )
 
-# ─── Layout komponensek ──────────────────────────────────
 def render_header(logo_path: str = "kepek/logo2.png"):
     b = file_to_b64(logo_path)
     img = (f'<img src="data:image/png;base64,{b}" style="width:196px;height:96px;object-fit:contain;">'
@@ -167,22 +163,31 @@ def render_stat_cards(prof: dict):
             """, unsafe_allow_html=True)
 
 def render_match_card(lp: dict):
-    """Egyszerű fejléc-kártya a szabad elemzés fülön."""
-    h_img = logo_img_tag(lp['home'], 56)
-    a_img = logo_img_tag(lp['away'], 56)
+    h_img = logo_img_tag(lp['home'], 64)
+    a_img = logo_img_tag(lp['away'], 64)
     st.markdown(f"""
         <div class="match-card">
             <div style="text-align:center;font-size:11px;color:#7766aa;
-                        text-transform:uppercase;letter-spacing:2px;margin-bottom:16px;">
+                        text-transform:uppercase;letter-spacing:2px;margin-bottom:20px;">
                 {lp['algo']} · {lp['date']}
             </div>
-            <div class="match-vs-row">
-                <div class="team-name-big" style="display:flex;align-items:center;justify-content:flex-end;flex:1;gap:12px;">
-                    <span>{lp['home']}</span>{h_img}
+            <div class="match-vs-row" style="gap:16px;">
+                <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;">
+                    <div style="width:76px;height:76px;display:flex;align-items:center;justify-content:center;
+                                background:rgba(255,255,255,0.04);border-radius:50%;
+                                border:1px solid rgba(108,63,197,0.2);padding:6px;">
+                        {h_img}
+                    </div>
+                    <span class="team-name-big">{lp['home']}</span>
                 </div>
-                <div class="vs-badge" style="flex:0;">VS</div>
-                <div class="team-name-big" style="display:flex;align-items:center;justify-content:flex-start;flex:1;gap:12px;">
-                    {a_img}<span>{lp['away']}</span>
+                <div class="vs-badge" style="flex:0;align-self:center;">VS</div>
+                <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;">
+                    <div style="width:76px;height:76px;display:flex;align-items:center;justify-content:center;
+                                background:rgba(255,255,255,0.04);border-radius:50%;
+                                border:1px solid rgba(108,63,197,0.2);padding:6px;">
+                        {a_img}
+                    </div>
+                    <span class="team-name-big">{lp['away']}</span>
                 </div>
             </div>
         </div>
@@ -295,13 +300,7 @@ def render_standings_table(df):
     </div>
     """, unsafe_allow_html=True)
 
-
-# ════════════════════════════════════════════════════════════
-#  ÚJ: Prémium tippelő kártya — a "🎯 Tippelés" fül fő eleme
-# ════════════════════════════════════════════════════════════
-
 def _prob_bar_html(home: str, away: str, hw: float, dw: float, aw: float) -> str:
-    """Vízszintes valószínűségi sáv a három kimenetelhez."""
     return f"""
     <div style="margin:14px 0 6px;">
         <div style="display:flex;border-radius:8px;overflow:hidden;height:32px;font-size:12px;font-weight:700;">
@@ -340,7 +339,6 @@ def render_tipping_match_card(
     predictor=None,
     algo: str = "Poisson (Matematikai)",
 ):
-    """Teljes, önálló meccs-kártya a tippelő fülön."""
     home, away = fx['home'], fx['away']
     h_b64 = logo_b64(home)
     a_b64 = logo_b64(away)
@@ -349,7 +347,6 @@ def render_tipping_match_card(
     a_img_big = f'<img src="data:image/png;base64,{a_b64}" style="width:64px;height:64px;object-fit:contain;">' if a_b64 else ' ⚽ '
     match_dt = f"{fx['date']} {fx.get('time','') or '--:--'}"
 
-    # ── Fejléc (mindig látható) ──────────────────────────────
     tipped_badge = (
         '<span style="background:rgba(46,204,113,0.2);border:1px solid rgba(46,204,113,0.4);color:#2ecc71;border-radius:20px;padding:2px 10px;font-size:11px;font-weight:700;letter-spacing:0.5px;"> ✅  Tippelve</span>'
         if is_tipped else
@@ -359,29 +356,45 @@ def render_tipping_match_card(
     card_html = f"""
     <div style="background:linear-gradient(160deg,#1a1035 0%,#110c28 100%);
                 border:1px solid rgba(108,63,197,0.35); border-radius:20px;
-                padding:22px 24px 16px; margin-bottom:6px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
-            <span style="font-size:12px; color:#7766aa; letter-spacing:1px;"> 📅  {match_dt}</span>
+                padding:22px 24px 20px; margin-bottom:20px;
+                box-shadow:0 4px 24px rgba(0,0,0,0.4);">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:18px;">
+            <span style="font-size:12px; color:#7766aa; letter-spacing:1px;
+                         background:rgba(108,63,197,0.12); border:1px solid rgba(108,63,197,0.25);
+                         border-radius:8px; padding:4px 10px;"> 📅  {match_dt}</span>
             {tipped_badge}
         </div>
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
-            <div style="flex:1; display:flex; flex-direction:column; align-items:center; gap:8px; text-align:center;">
-                {h_img_big}
-                <span style="font-family:'Space Grotesk',sans-serif; font-weight:700; font-size:17px; color:#fff;">{home}</span>
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:16px;">
+            <div style="flex:1; display:flex; flex-direction:column; align-items:center;
+                        gap:10px; text-align:center;">
+                <div style="width:72px;height:72px;display:flex;align-items:center;
+                             justify-content:center;background:rgba(255,255,255,0.04);
+                             border-radius:50%;border:1px solid rgba(108,63,197,0.2);padding:6px;">
+                    {h_img_big}
+                </div>
+                <span style="font-family:'Space Grotesk',sans-serif; font-weight:700;
+                              font-size:16px; color:#fff; line-height:1.2;">{home}</span>
             </div>
-            <div style="background:rgba(108,63,197,0.25); border:1px solid rgba(108,63,197,0.4);
-                        border-radius:10px; padding:6px 14px; font-weight:700;
-                        color:#9b59f5; font-size:14px; flex-shrink:0;">VS</div>
-            <div style="flex:1; display:flex; flex-direction:column; align-items:center; gap:8px; text-align:center;">
-                {a_img_big}
-                <span style="font-family:'Space Grotesk',sans-serif; font-weight:700; font-size:17px; color:#fff;">{away}</span>
+            <div style="display:flex;flex-direction:column;align-items:center;gap:6px;flex-shrink:0;">
+                <div style="background:rgba(108,63,197,0.25); border:1px solid rgba(108,63,197,0.4);
+                            border-radius:10px; padding:6px 16px; font-weight:700;
+                            color:#9b59f5; font-size:14px;">VS</div>
+            </div>
+            <div style="flex:1; display:flex; flex-direction:column; align-items:center;
+                        gap:10px; text-align:center;">
+                <div style="width:72px;height:72px;display:flex;align-items:center;
+                             justify-content:center;background:rgba(255,255,255,0.04);
+                             border-radius:50%;border:1px solid rgba(108,63,197,0.2);padding:6px;">
+                    {a_img_big}
+                </div>
+                <span style="font-family:'Space Grotesk',sans-serif; font-weight:700;
+                              font-size:16px; color:#fff; line-height:1.2;">{away}</span>
             </div>
         </div>
     </div>
     """
     st.markdown(card_html, unsafe_allow_html=True)
 
-    # ── Predikciós Blokk (Biztonságos Fallbackkel) ────────────
     if res:
         hw, dw, aw = res.get('home_win_prob', 0), res.get('draw_prob', 0), res.get('away_win_prob', 0)
         st.markdown(_prob_bar_html(home, away, hw, dw, aw), unsafe_allow_html=True)
@@ -398,10 +411,9 @@ def render_tipping_match_card(
         else:
             score_opts = ["Egyéb"]
     else:
-        st.warning(f"⚠️ A {algo} modell nem tudott statisztikát generálni ehhez a meccshez (valószínűleg újonc csapat), de a tippedet leadhatod!")
+        st.warning(f"⚠️ A {algo} modell nem tudott statisztikát generálni ehhez a meccshez, de a tippedet leadhatod!")
         score_opts = ["Egyéb"]
 
-    # ── Tippelő Űrlap ────────────
     if is_tipped:
         st.success(" ✅ Erre a meccsre már leadtál tippet — a részleteket a Profil & Napló fülön látod.")
         st.markdown("<br>", unsafe_allow_html=True)

@@ -4,67 +4,75 @@ import os
 import joblib
 from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
-from models.poisson import PoissonModel 
+from models.poisson import PoissonModel
 from models.elo import EloManager
 from datetime import datetime
 
 
 class LogisticModel:
-    def __init__(self, db):
-        self.db = db
-        self.elo_mgr = EloManager(db)
-        self.poisson = PoissonModel(db) # Szükséges az xPts-hez
-        self.scaler = StandardScaler()
-        self.model = LogisticRegression(C=0.1, solver='lbfgs', max_iter=1000)
-        
-        # Mentési útvonalak beállítása
-        self.model_dir = "models/saved"
-        self.model_path = os.path.join(self.model_dir, "logistic_model.pkl")
-        self.scaler_path = os.path.join(self.model_dir, "logistic_scaler.pkl")
-        
-        # --- 🚀 FIX: INDÍTÁSKOR CSAK BETÖLTÜNK, NEM TANÍTUNK ---
-        print("Modellek betöltése és felkészítése...")
-        self.load()
-        # ──────────────────────────────────────────────────────
+    N_GAMES = 5  # Rolling ablak mérete
 
+    def __init__(self, db):
+        self.db      = db
+        # FIX: shared EloManager – a build_history() guard miatt nem fut le kétszer,
+        # de ha a predictor.py már felépítette, itt is kész lesz.
+        self.elo_mgr = EloManager(db)
+        self.poisson = PoissonModel(db)
+        self.scaler  = StandardScaler()
+        self.model   = LogisticRegression(C=0.1, solver='lbfgs', max_iter=1000)
+
+        self.model_dir   = "models/saved"
+        self.model_path  = os.path.join(self.model_dir, "logistic_model.pkl")
+        self.scaler_path = os.path.join(self.model_dir, "logistic_scaler.pkl")
+
+        print("Logisztikus Regresszió: modellek betöltése...")
+        self.load()
+
+    # ──────────────────────────────────────────────────────────────
+    #  Betöltés / mentés
+    # ──────────────────────────────────────────────────────────────
+    def load(self):
+        if os.path.exists(self.model_path) and os.path.exists(self.scaler_path):
+            self.model  = joblib.load(self.model_path)
+            self.scaler = joblib.load(self.scaler_path)
+            print("✅ Logisztikus modell betöltve.")
+        else:
+            self.model  = None
+            self.scaler = None
+
+    def save(self):
+        os.makedirs(self.model_dir, exist_ok=True)
+        joblib.dump(self.model,  self.model_path)
+        joblib.dump(self.scaler, self.scaler_path)
+        print("💾 Logisztikus modell és scaler elmentve.")
+
+    # ──────────────────────────────────────────────────────────────
+    #  Tanítás
+    # ──────────────────────────────────────────────────────────────
     def train(self):
         print("Tanító adatok generálása (Elo-val és xPts-el)...")
-        # Az Elo történelmet le kell gyártani a tanítás előtt!
+        # FIX: build_history() guard-dal védett, biztonságos többször hívni
         self.elo_mgr.build_history()
         X, y = self.prepare_dataset()
-        
+
         if len(X) > 10:
+            self.scaler = StandardScaler()
             X_scaled = self.scaler.fit_transform(X)
+            self.model = LogisticRegression(C=0.1, solver='lbfgs', max_iter=1000)
             self.model.fit(X_scaled, y)
             print(f"✅ Tanítás kész. Minták: {len(X)}")
-            
-            # --- 💾 MENTÉS A MEREVLEMEZRE ---
-            os.makedirs(self.model_dir, exist_ok=True)
-            joblib.dump(self.model, self.model_path)
-            joblib.dump(self.scaler, self.scaler_path)
-            print("💾 Logisztikus Regresszió modell és scaler elmentve!")
-            # ────────────────────────────────
+            self.save()
         else:
             print("❌ Hiba: Túl kevés adat!")
 
-    def load(self):
-        """Csendben betölt, ha nincs fájl, nem ír ki semmit és nem szemetel."""
-        if os.path.exists(self.model_path) and os.path.exists(self.scaler_path):
-            self.model = joblib.load(self.model_path)
-            self.scaler = joblib.load(self.scaler_path)
-        else:
-            # Kitöröltük a sárga figyelmeztetést és a printet!
-            self.model = None
-            self.scaler = None
-
+    # ──────────────────────────────────────────────────────────────
+    #  Predikció
+    # ──────────────────────────────────────────────────────────────
     def predict(self, home_team, away_team, date=None, elo_info=None):
-        """
-        A 'date' paramétert most már belevesszük a fejlécbe, 
-        hogy a predictor.py át tudja adni!
-        """
-        from datetime import datetime as _dt
-        today = _dt.now().strftime('%Y-%m-%d')
-        # Ha a meccs dátuma a jövőben van, a statisztikákat a mai napig számítjuk
+        if self.model is None or self.scaler is None:
+            return None
+
+        today = datetime.now().strftime('%Y-%m-%d')
         target_date = date if date and date <= today else today
 
         h_stats = self.get_team_rolling_stats(home_team, target_date)
@@ -72,158 +80,155 @@ class LogisticModel:
 
         if not h_stats or not a_stats:
             return None
-        
-        # --- FEATURE-ÖK KISZÁMÍTÁSA (PONTOS SORRENDBEN) ---
-        att_def_diff_h = h_stats['xg_gen'] - a_stats['xg_con']
-        att_def_diff_a = a_stats['xg_gen'] - h_stats['xg_con']
-        form_diff = h_stats['points'] - a_stats['points']
-        xg_diff = h_stats['xg_gen'] - a_stats['xg_gen']
-        def_form_diff = h_stats['goals_conceded'] - a_stats['goals_conceded']
-        
-        # Lövéshatékonyság (nullával osztás elleni védelemmel)
-        h_acc = h_stats['shots_on_target'] / (h_stats['shots'] + 0.1)
-        a_acc = a_stats['shots_on_target'] / (a_stats['shots'] + 0.1)
-        acc_diff = h_acc - a_acc
 
-        # Poisson alapú várható pontok
-        p_res = self.poisson.calculate(home_team, away_team)
-        h_xpts = (p_res['home_win_prob']/100 * 3) + (p_res['draw_prob']/100 * 1)
-        a_xpts = (p_res['away_win_prob']/100 * 3) + (p_res['draw_prob']/100 * 1)
-        xpts_diff = h_xpts - a_xpts
+        row = self._build_feature_row(home_team, away_team, target_date, h_stats, a_stats, elo_info)
+        if row is None:
+            return None
 
-        # Elo különbség
-        elo_diff = elo_info['h'] - elo_info['a'] if elo_info else 0
+        X_input = np.array([row])
+        try:
+            from sklearn.utils.validation import check_is_fitted
+            check_is_fitted(self.scaler)
+        except Exception:
+            return None
 
-        # --- X_INPUT ÖSSZEÁLLÍTÁSA ---
-        X_input = np.array([[
-            att_def_diff_h, att_def_diff_a, form_diff, 
-            xg_diff, def_form_diff, acc_diff, 
-            xpts_diff, elo_diff
-        ]])
-
-        # Skálázás (a tanításkor megtanult átlagok alapján)
         X_scaled = self.scaler.transform(X_input)
-        
-        probs = self.model.predict_proba(X_scaled)[0]
-        
+        probs    = self.model.predict_proba(X_scaled)[0]
+
         # res_map: {'H': 0, 'D': 1, 'A': 2}
         return {
             'home_win_prob': round(probs[0] * 100, 2),
-            'draw_prob': round(probs[1] * 100, 2),
-            'away_win_prob': round(probs[2] * 100, 2)
+            'draw_prob':     round(probs[1] * 100, 2),
+            'away_win_prob': round(probs[2] * 100, 2),
         }
-        
-    def get_team_rolling_stats(self, team, date, n_games=5):
-        """
-        Kiszámolja egy csapat statisztikáit. 
-        Ha nincs meg az n_games (5), akkor annyiból számol, amennyi van.
-        """
-        safe_team = team.replace("'", "''")
-        
-        # Lekérjük a legutóbbi MAX n_games meccset
+
+    # ──────────────────────────────────────────────────────────────
+    #  Feature-sor összeállítása (egységes a prepare_dataset-tel)
+    # ──────────────────────────────────────────────────────────────
+    def _build_feature_row(self, home_team, away_team, date, h_stats, a_stats, elo_info=None):
+        try:
+            att_def_diff_h = h_stats['xg_gen']        - a_stats['xg_con']
+            att_def_diff_a = a_stats['xg_gen']        - h_stats['xg_con']
+            form_diff      = h_stats['points']         - a_stats['points']
+            xg_diff        = h_stats['xg_gen']         - a_stats['xg_gen']
+            def_form_diff  = h_stats['goals_conceded'] - a_stats['goals_conceded']
+
+            h_acc  = h_stats['shots_on_target'] / (h_stats['shots'] + 0.1)
+            a_acc  = a_stats['shots_on_target'] / (a_stats['shots'] + 0.1)
+            acc_diff = h_acc - a_acc
+
+            p_res  = self.poisson.calculate(home_team, away_team)
+            if p_res:
+                h_xpts = (p_res['home_win_prob'] / 100 * 3) + (p_res['draw_prob'] / 100 * 1)
+                a_xpts = (p_res['away_win_prob'] / 100 * 3) + (p_res['draw_prob'] / 100 * 1)
+            else:
+                h_xpts, a_xpts = 1.0, 1.0
+            xpts_diff = h_xpts - a_xpts
+
+            if elo_info:
+                elo_diff = elo_info['h'] - elo_info['a']
+            else:
+                # FIX: build_history() guard miatt biztonságos hívni
+                elo_diff = (
+                    self.elo_mgr.get_rating(home_team, date)
+                    - self.elo_mgr.get_rating(away_team, date)
+                )
+
+            row = [
+                att_def_diff_h, att_def_diff_a, form_diff,
+                xg_diff, def_form_diff, acc_diff,
+                xpts_diff, elo_diff,
+            ]
+
+            if not np.all(np.isfinite(row)):
+                return None
+            return row
+
+        except Exception as e:
+            print(f"⚠️ _build_feature_row hiba: {e}")
+            return None
+
+    # ──────────────────────────────────────────────────────────────
+    #  Rolling statisztikák
+    #  FIX: egységes implementáció az XGBoost verzióval – minden meccset
+    #  figyelembe vesz (nem csak hazai/vendég), max N_GAMES darabot.
+    # ──────────────────────────────────────────────────────────────
+    def get_team_rolling_stats(self, team, date, n_games=None):
+        n = n_games or self.N_GAMES
+        safe = team.replace("'", "''")
         query = f"""
-            SELECT * FROM matches 
-            WHERE (HomeTeam = '{safe_team}' OR AwayTeam = '{safe_team}') 
-            AND Date < '{date}' 
-            ORDER BY Date DESC LIMIT {n_games}
+            SELECT * FROM matches
+            WHERE (HomeTeam = '{safe}' OR AwayTeam = '{safe}')
+              AND Date < '{date}'
+            ORDER BY Date DESC LIMIT {n}
         """
         df = self.db.con.execute(query).df()
-        
-        # CSAK AKKOR állunk meg, ha egyetlen korábbi meccs sincs (szezon legelső meccse)
-        if len(df) == 0: 
-            return None 
 
-        actual_count = len(df) # Ez lesz 1, 2, 3, 4 vagy 5
+        if len(df) == 0:
+            return None
 
         stats = {
-            'points': 0, 'xg_gen': 0, 'xg_con': 0, 
+            'points': 0, 'xg_gen': 0, 'xg_con': 0,
             'shots': 0, 'shots_on_target': 0, 'goals_conceded': 0
         }
 
         for _, row in df.iterrows():
             is_home = row['HomeTeam'] == team
-            # Pontszámítás
-            if row['FTR'] == 'D': stats['points'] += 1
+            if row['FTR'] == 'D':
+                stats['points'] += 1
             elif (is_home and row['FTR'] == 'H') or (not is_home and row['FTR'] == 'A'):
                 stats['points'] += 3
-            
-            # Statisztikák (xG, Gól, Lövés)
+
             if is_home:
-                stats['xg_gen'] += row['HxG'] if pd.notnull(row['HxG']) else row['FTHG']
-                stats['xg_con'] += row['AxG'] if pd.notnull(row['AxG']) else row['FTAG']
-                stats['shots'] += row['HS']
-                stats['shots_on_target'] += row['HST']
+                stats['xg_gen']         += row['HxG'] if pd.notnull(row['HxG']) else row['FTHG']
+                stats['xg_con']         += row['AxG'] if pd.notnull(row['AxG']) else row['FTAG']
+                stats['shots']          += row.get('HS',  0) or 0
+                stats['shots_on_target'] += row.get('HST', 0) or 0
                 stats['goals_conceded'] += row['FTAG']
             else:
-                stats['xg_gen'] += row['AxG'] if pd.notnull(row['AxG']) else row['FTAG']
-                stats['xg_con'] += row['HxG'] if pd.notnull(row['HxG']) else row['FTHG']
-                stats['shots'] += row['AS_'] # Ügyelj rá, hogy a DB-ben AS vagy AS_ a neve!
-                stats['shots_on_target'] += row['AST']
+                stats['xg_gen']         += row['AxG'] if pd.notnull(row['AxG']) else row['FTAG']
+                stats['xg_con']         += row['HxG'] if pd.notnull(row['HxG']) else row['FTHG']
+                stats['shots']          += row.get('AS_', 0) or 0
+                stats['shots_on_target'] += row.get('AST', 0) or 0
                 stats['goals_conceded'] += row['FTHG']
 
-        # Átlagolás az AKTUÁLIS meccsszámmal (lehet 5-nél kevesebb is!)
-        for key in stats: 
-            stats[key] /= actual_count
-            
+        n_actual = len(df)
+        for key in stats:
+            stats[key] /= n_actual
+
         return stats
 
-    def prepare_dataset(self, seasons=['2023/2024', '2024/2025']):
-        all_matches_query = f"SELECT * FROM matches WHERE Season IN ({','.join([f"'{s}'" for s in seasons])})"
-        df_matches = self.db.con.execute(all_matches_query).df()
-        self.elo_mgr.build_history() # Biztos, ami biztos, újraépítjük a történelmet, hogy a legfrissebb adatok is benne legyenek
-        features = []
-        targets = []
+    # ──────────────────────────────────────────────────────────────
+    #  Tanítóhalmaz előkészítése
+    # ──────────────────────────────────────────────────────────────
+    def prepare_dataset(self, seasons=('2023/2024', '2024/2025')):
+        seasons_str   = ','.join([f"'{s}'" for s in seasons])
+        df_matches    = self.db.con.execute(
+            f"SELECT * FROM matches WHERE Season IN ({seasons_str}) ORDER BY Date ASC"
+        ).df()
 
-        print("Tanító adatok generálása (Elo-val és xPts-el)...")
+        features, targets = [], []
+
         for _, match in df_matches.iterrows():
             h_team = match['HomeTeam']
             a_team = match['AwayTeam']
-            date = match['Date']
+            date   = str(match['Date'])
 
-            # Statisztikák és Elo lekérése az adott meccs előtti időpontra
-            h_stats = self.get_team_rolling_stats(h_team, date, 5)
-            a_stats = self.get_team_rolling_stats(a_team, date, 5)
-            
-            # ELŐSZÖR ki kell számolnunk az Elo-kat az adott napra!
-            self.elo_mgr.get_rating(h_team, date)
-            elo_h = self.elo_mgr.get_rating(h_team)
-            elo_a = self.elo_mgr.get_rating(a_team)
+            h_stats = self.get_team_rolling_stats(h_team, date)
+            a_stats = self.get_team_rolling_stats(a_team, date)
 
-            if h_stats and a_stats:
-                try:
-                    # 1. Alap statisztikai különbségek
-                    att_def_diff_h = h_stats['xg_gen'] - a_stats['xg_con']
-                    att_def_diff_a = a_stats['xg_gen'] - h_stats['xg_con']
-                    form_diff = h_stats['points'] - a_stats['points']
-                    xg_diff = h_stats['xg_gen'] - a_stats['xg_gen']
-                    def_form_diff = h_stats['goals_conceded'] - a_stats['goals_conceded']
-                    
-                    # 2. Elo különbség (H - A)
-                    elo_diff = elo_h - elo_a
-                    
-                    # 3. Lövéshatékonyság különbség
-                    h_acc = h_stats['shots_on_target'] / h_stats['shots'] if h_stats['shots'] > 0 else 0
-                    a_acc = a_stats['shots_on_target'] / a_stats['shots'] if a_stats['shots'] > 0 else 0
-                    acc_diff = h_acc - a_acc
+            if not h_stats or not a_stats:
+                continue
 
-                    # 4. Poisson alapú várható pontok (xPts)
-                    p_res = self.poisson.calculate(h_team, a_team, up_to_date=date)
-                    h_xpts = (p_res['home_win_prob']/100 * 3) + (p_res['draw_prob']/100 * 1)
-                    a_xpts = (p_res['away_win_prob']/100 * 3) + (p_res['draw_prob']/100 * 1)
-                    xpts_diff = h_xpts - a_xpts
+            # FIX: get_rating() most már build_history() nélkül is helyes értéket ad
+            elo_info = {
+                'h': self.elo_mgr.get_rating(h_team, date),
+                'a': self.elo_mgr.get_rating(a_team, date),
+            }
 
-                    # Összesen 8 feature!
-                    row = [
-                        att_def_diff_h, att_def_diff_a, form_diff, 
-                        xg_diff, def_form_diff, acc_diff, 
-                        xpts_diff, elo_diff
-                    ]
-                    
-                    if np.all(np.isfinite(row)):
-                        features.append(row)
-                        res_map = {'H': 0, 'D': 1, 'A': 2}
-                        targets.append(res_map[match['FTR']])
-                except:
-                    continue 
+            row = self._build_feature_row(h_team, a_team, date, h_stats, a_stats, elo_info)
+            if row is not None:
+                features.append(row)
+                targets.append({'H': 0, 'D': 1, 'A': 2}[match['FTR']])
 
         return np.array(features), np.array(targets)
