@@ -266,16 +266,37 @@ class XGBoostModel:
         home_form_pts = h_home_stats["points"] if h_home_stats else h_stats["points"]
         away_form_pts = a_away_stats["points"] if a_away_stats else a_stats["points"]
 
+        def get_real_last_match_date(team_name, current_date):
+            safe_team = team_name.replace("'", "''")
+            query = f"""
+                SELECT Date FROM all_fixtures 
+                WHERE Team = '{safe_team}' AND Date < '{current_date}' 
+                ORDER BY Date DESC LIMIT 1
+            """
+            try:
+                df = self.db.execute_query(query)
+                if len(df) > 0:
+                    return df.iloc[0]['Date']
+            except Exception:
+                pass
+            return None
+
         def days_since(last_date):
             if pd.isnull(last_date) or last_date is None:
-                return 7
+                return 7  # Alapértelmezett 7 nap pihenő, ha nincs adat
             try:
                 return max((pd.to_datetime(date).date() - pd.to_datetime(last_date).date()).days, 0)
             except Exception:
                 return 7
 
-        rest_h       = days_since(h_stats.get("last_match_date"))
-        rest_a       = days_since(a_stats.get("last_match_date"))
+        # Lekérdezzük a valódi dátumokat (Kupákat is figyelembe véve)
+        real_last_date_h = get_real_last_match_date(home_team, date)
+        real_last_date_a = get_real_last_match_date(away_team, date)
+
+        # Kiszámoljuk a különbséget
+        rest_h = days_since(real_last_date_h)
+        rest_a = days_since(real_last_date_a)
+        
         log_rest_diff = np.log1p(rest_h) - np.log1p(rest_a)
 
         str_date      = str(date)

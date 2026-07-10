@@ -6,12 +6,10 @@ from models.logistic import LogisticModel
 from models.elo import EloManager
 from models.xgboost import XGBoostModel
 
-
 def _poisson_pmf(k, lam):
     if lam is None or lam <= 0:
         lam = 0.01
     return (lam ** k) * math.exp(-lam) / math.factorial(k)
-
 
 def build_extended_markets(home_exp, away_exp, max_goals=6):
     matrix = [
@@ -59,7 +57,6 @@ def build_extended_markets(home_exp, away_exp, max_goals=6):
         "over_under": over_under
     }
 
-
 # ══════════════════════════════════════════════════════════════════
 #  Újonc-csapat kezelő
 # ══════════════════════════════════════════════════════════════════
@@ -68,9 +65,6 @@ class RookieTeamHandler:
         self.db = db
 
     def get_relegated_baseline(self):
-        """
-        PL leggyengébb csapat statisztikái – ML fallback-hez marad.
-        """
         query = """
         WITH last_season AS (SELECT MAX(Season) AS max_s FROM matches),
         all_results AS (
@@ -105,10 +99,6 @@ class RookieTeamHandler:
         return 0.9, 1.6
 
     def get_promoted_baseline(self, current_season: str = '2026/2027'):
-        """
-        Az elmúlt 3 szezonban feljutó csapatok első PL-es szezonjában mutatott
-        átlag gólteljesítménye – ez az újonc prior.
-        """
         try:
             parts = current_season.split('/')
             y0, y1 = int(parts[0]), int(parts[1])
@@ -181,7 +171,6 @@ class RookieTeamHandler:
         except Exception:
             return False
 
-
 # ══════════════════════════════════════════════════════════════════
 #  Fő predikciós motor
 # ══════════════════════════════════════════════════════════════════
@@ -189,7 +178,6 @@ class PredictionEngine:
     CURRENT_SEASON  = '2026/2027'
     HOME_ADVANTAGE  = 1.05
     ROOKIE_ELO      = 1350.0
-    # Liga-átlag fallback Poisson-hoz (ha _league_avg_ kérés érkezik)
     LEAGUE_AVG_SCORED   = 1.40
     LEAGUE_AVG_CONCEDED = 1.40
 
@@ -198,17 +186,12 @@ class PredictionEngine:
         self.poisson = PoissonModel(db)
         self.logistic = LogisticModel(db)
         self.xgb     = XGBoostModel(db)
-        # Egyetlen megosztott EloManager – a guard miatt build_history()
-        # csak egyszer fut le, még ha több modell is hívja.
         self.elo     = EloManager(db)
         self.rookie  = RookieTeamHandler(db)
 
         print("📈 Elo-történelem felépítése...")
         self.elo.build_history()
 
-        # A logistic és xgb saját elo_mgr példányai ugyanezt
-        # a guard-logikát használják, szóval újabb build nem fut.
-        # De adjuk át az előre felépített history-t, hogy konzisztens legyen:
         self.logistic.elo_mgr = self.elo
         self.xgb.elo_mgr      = self.elo
 
@@ -238,13 +221,11 @@ class PredictionEngine:
         if algorithm == 'Poisson (Matematikai)':
             res = poisson_res
 
-        elif algorithm in ['Logisztikus Regresszió', 'XGBoost', 'XGBoost (Béta)']:
-            # 1. Az Elo értékek egységes kiszámítása a stats_date alapján, kezelve az újoncokat
+        elif algorithm in ['Logisztikus Regresszió', 'XGBoost', 'XGBoost (Béta)', 'Hibrid (Profi)']:
             elo_h = self.ROOKIE_ELO if h_rook else self.elo.get_rating(home_team, stats_date)
             elo_a = self.ROOKIE_ELO if a_rook else self.elo.get_rating(away_team, stats_date)
             elo_info = {'h': elo_h, 'a': elo_a}
 
-            # 2. Ha logisztikus regressziót kértél újonc csapatra, az visszalép Poissonra
             if (h_rook or a_rook) and algorithm == 'Logisztikus Regresszió':
                 res = poisson_res
             else:
@@ -255,6 +236,37 @@ class PredictionEngine:
                             date=stats_date,
                             elo_info=elo_info
                         )
+                        
+                    # ----------------- HIBRID LOGIKA BEÉPÍTÉSE -----------------
+                    elif algorithm == 'Hibrid (Profi)':
+                        xgb_raw = self.xgb.predict(home_team, away_team, date=stats_date, elo_info=elo_info, poisson_result=poisson_res)
+                        
+                        if h_rook or a_rook:
+                            log_raw = poisson_res 
+                        else:
+                            log_raw = self.logistic.predict(home_team, away_team, date=stats_date, elo_info=elo_info)
+                            
+                        if not xgb_raw: xgb_raw = poisson_res
+                        if not log_raw: log_raw = poisson_res
+                        
+                        w_xgb, w_log, w_poi = 0.50, 0.30, 0.20
+                        
+                        h_p = (w_xgb * xgb_raw.get('home_win_prob', 33.3)) + (w_log * log_raw.get('home_win_prob', 33.3)) + (w_poi * poisson_res.get('home_win_prob', 33.3))
+                        d_p = (w_xgb * xgb_raw.get('draw_prob', 33.3)) + (w_log * log_raw.get('draw_prob', 33.3)) + (w_poi * poisson_res.get('draw_prob', 33.3))
+                        a_p = (w_xgb * xgb_raw.get('away_win_prob', 33.3)) + (w_log * log_raw.get('away_win_prob', 33.3)) + (w_poi * poisson_res.get('away_win_prob', 33.3))
+                        
+                        total = h_p + d_p + a_p
+                        
+                        raw = {
+                            'home_win_prob': (h_p / total) * 100 if total > 0 else 33.3,
+                            'draw_prob':     (d_p / total) * 100 if total > 0 else 33.3,
+                            'away_win_prob': (a_p / total) * 100 if total > 0 else 33.3,
+                            'home_exp': poisson_res.get('home_exp', 1.2),
+                            'away_exp': poisson_res.get('away_exp', 1.2)
+                        }
+                        print(f"🧬 Hibrid mix: H:{raw['home_win_prob']:.1f}% D:{raw['draw_prob']:.1f}% A:{raw['away_win_prob']:.1f}%")
+                    # -----------------------------------------------------------
+
                     else:
                         raw = self.xgb.predict(
                             home_team, away_team,
@@ -262,10 +274,11 @@ class PredictionEngine:
                             elo_info=elo_info,
                             poisson_result=poisson_res
                         )
+                        
                     res = self._format_ml_result(raw, poisson_res)
                     
                     if h_rook or a_rook:
-                        print(f"🆕 Újonc meccs XGBoost-tal: Elo H={elo_h:.0f} A={elo_a:.0f}")
+                        print(f"🆕 Újonc meccs {algorithm}-tal: Elo H={elo_h:.0f} A={elo_a:.0f}")
                 except Exception as e:
                     print(f"⚠️ ML predict hiba ({algorithm}): {e}")
                     res = poisson_res
@@ -283,10 +296,6 @@ class PredictionEngine:
 
         return res
 
-    # ──────────────────────────────────────────────────────────────
-    #  Poisson számítás (újonc-ágak is)
-    #  FIX: _league_avg_ helyett explicit fallback értékeket használ
-    # ──────────────────────────────────────────────────────────────
     def _calc_poisson(self, home_team, away_team, h_rook, a_rook, stats_date):
         if not h_rook and not a_rook:
             res = self.poisson.calculate(
@@ -312,11 +321,9 @@ class PredictionEngine:
             )
 
         if h_rook:
-            # FIX: vendég csapat lambda-ját közvetlenül a Poisson-statisztikákból vesszük,
-            # nem _league_avg_ névvel, ami undefined viselkedést okozhat
             lambda_home = scored * self.HOME_ADVANTAGE
             ref_res = self.poisson.calculate(
-                away_team, away_team,   # dummy hazai = vendég (szimmetrikus liga-átlag közelítés)
+                away_team, away_team,
                 season=self.CURRENT_SEASON,
                 up_to_date=stats_date
             )
@@ -328,9 +335,8 @@ class PredictionEngine:
                 home_team, away_team, lambda_home, lambda_away
             )
 
-        # Vendég az újonc, hazai ismert
         ref_res = self.poisson.calculate(
-            home_team, home_team,   # dummy vendég = hazai (szimmetrikus liga-átlag közelítés)
+            home_team, home_team,
             season=self.CURRENT_SEASON,
             up_to_date=stats_date
         )

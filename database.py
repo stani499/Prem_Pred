@@ -85,6 +85,14 @@ class DataLayer:
                 total_tips   INTEGER DEFAULT 0
             )
         """)
+        self.con.execute("""
+            CREATE TABLE IF NOT EXISTS all_fixtures (
+                Date DATE,
+                Team TEXT,
+                Opponent TEXT,
+                Competition TEXT
+            )
+        """)
 
     # ──────────────────────────────────────────────────────────────
     #  Adatfrissítés (CSV + Understat xG)

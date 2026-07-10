@@ -78,8 +78,18 @@ class LogisticModel:
         h_stats = self.get_team_rolling_stats(home_team, target_date)
         a_stats = self.get_team_rolling_stats(away_team, target_date)
 
-        if not h_stats or not a_stats:
-            return None
+        # ---------------- ÚJ BIZTONSÁGI FALLBACK RÉSZ ----------------
+        # Ha a szezon elején vagyunk (nincs még statisztika), egy átlagos 
+        # PL-csapat alapértékeit adjuk a modellnek, hogy tudjon az Elo-val számolni.
+        fallback = {
+            'points': 1.0, 'xg_gen': 1.2, 'xg_con': 1.2,
+            'shots': 10, 'shots_on_target': 3, 'goals_conceded': 1.2
+        }
+        if not h_stats:
+            h_stats = fallback.copy()
+        if not a_stats:
+            a_stats = fallback.copy()
+        # -------------------------------------------------------------
 
         row = self._build_feature_row(home_team, away_team, target_date, h_stats, a_stats, elo_info)
         if row is None:
@@ -101,7 +111,6 @@ class LogisticModel:
             'draw_prob':     round(probs[1] * 100, 2),
             'away_win_prob': round(probs[2] * 100, 2),
         }
-
     # ──────────────────────────────────────────────────────────────
     #  Feature-sor összeállítása (egységes a prepare_dataset-tel)
     # ──────────────────────────────────────────────────────────────
@@ -202,18 +211,19 @@ class LogisticModel:
     #  Tanítóhalmaz előkészítése
     # ──────────────────────────────────────────────────────────────
     def prepare_dataset(self, seasons=None):
-    # Ha nincs megadva, automatikusan az adatbázisból olvassa ki
         if seasons is None:
             try:
                 all_seasons = self.db.con.execute(
                     "SELECT DISTINCT Season FROM matches ORDER BY Season ASC"
-             ).df()["Season"].tolist()
-                # Az utolsó (aktuális, folyamatban lévő) szezont kizárjuk
-                seasons = tuple(all_seasons[:-1]) if len(all_seasons) > 1 else tuple(all_seasons)
+                ).df()["Season"].tolist()
+                
+                # JAVÍTÁS: Itt biztosan kivettük a levágást!
+                seasons = tuple(all_seasons)
+                
                 print(f"📅 Tanítási szezonok (auto): {seasons}")
             except Exception as e:
                 print(f"⚠️ Szezon-lekérdezés hiba: {e}")
-                seasons = ('2023/2024', '2024/2025')  # fallback
+                seasons = ('2023/2024', '2024/2025')
 
         seasons_str = ','.join([f"'{s}'" for s in seasons])
         df_matches  = self.db.con.execute(

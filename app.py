@@ -8,6 +8,7 @@ import streamlit as st
 
 from database import DataLayer
 from predictor import PredictionEngine
+import update_espn
 from view.ui_components import (
     inject_css, file_to_b64, logo_b64, logo_img_tag,
     render_header, render_sidebar_profile, render_profile_card,
@@ -174,7 +175,7 @@ with st.sidebar:
     render_sidebar_profile(prof)
 
     st.subheader("🤖 Modell választó")
-    algo = st.selectbox("Algoritmus:", ["XGBoost", "Logisztikus Regresszió", "Poisson (Matematikai)"],
+    algo = st.selectbox("Algoritmus:", ["XGBoost", "Logisztikus Regresszió", "Poisson (Matematikai)", "Hibrid (Profi)"],
                         label_visibility="collapsed")
     st.divider()
 
@@ -229,6 +230,11 @@ with st.sidebar:
                 save_profile(st.session_state.profile)
                 st.session_state.admin_msg = ("success", "10 szint hozzáadva a profilhoz!")
                 st.rerun()
+            
+            if st.sidebar.button("Adatbázis frissítése (ESPN)"):
+                with st.spinner("Frissítés folyamatban..."):
+                    update_espn.update_espn_fixtures()
+                    st.success("Adatbázis sikeresen frissítve!")
 
             if st.button("🔄 Fixtures cache törlése"):
                 st.cache_data.clear()
