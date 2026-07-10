@@ -187,7 +187,7 @@ class RookieTeamHandler:
 # ══════════════════════════════════════════════════════════════════
 class PredictionEngine:
     CURRENT_SEASON  = '2026/2027'
-    HOME_ADVANTAGE  = 1.12
+    HOME_ADVANTAGE  = 1.05
     ROOKIE_ELO      = 1350.0
     # Liga-átlag fallback Poisson-hoz (ha _league_avg_ kérés érkezik)
     LEAGUE_AVG_SCORED   = 1.40
@@ -239,30 +239,15 @@ class PredictionEngine:
             res = poisson_res
 
         elif algorithm in ['Logisztikus Regresszió', 'XGBoost', 'XGBoost (Béta)']:
-            if h_rook or a_rook:
-                if algorithm == 'Logisztikus Regresszió':
-                    res = poisson_res
-                else:
-                    elo_h = self.ROOKIE_ELO if h_rook else self.elo.get_rating(home_team)
-                    elo_a = self.ROOKIE_ELO if a_rook else self.elo.get_rating(away_team)
-                    elo_info = {'h': elo_h, 'a': elo_a}
-                    try:
-                        raw = self.xgb.predict(
-                            home_team, away_team,
-                            date=stats_date,
-                            elo_info=elo_info,
-                            poisson_result=poisson_res
-                        )
-                        res = self._format_ml_result(raw, poisson_res)
-                        print(f"🆕 Újonc meccs XGBoost-tal: Elo H={elo_h:.0f} A={elo_a:.0f}")
-                    except Exception as e:
-                        print(f"⚠️ XGBoost rookie hiba: {e}")
-                        res = poisson_res
-            else:
-                elo_h    = self.elo.get_rating(home_team)
-                elo_a    = self.elo.get_rating(away_team)
-                elo_info = {'h': elo_h, 'a': elo_a}
+            # 1. Az Elo értékek egységes kiszámítása a stats_date alapján, kezelve az újoncokat
+            elo_h = self.ROOKIE_ELO if h_rook else self.elo.get_rating(home_team, stats_date)
+            elo_a = self.ROOKIE_ELO if a_rook else self.elo.get_rating(away_team, stats_date)
+            elo_info = {'h': elo_h, 'a': elo_a}
 
+            # 2. Ha logisztikus regressziót kértél újonc csapatra, az visszalép Poissonra
+            if (h_rook or a_rook) and algorithm == 'Logisztikus Regresszió':
+                res = poisson_res
+            else:
                 try:
                     if algorithm == 'Logisztikus Regresszió':
                         raw = self.logistic.predict(
@@ -278,9 +263,12 @@ class PredictionEngine:
                             poisson_result=poisson_res
                         )
                     res = self._format_ml_result(raw, poisson_res)
+                    
+                    if h_rook or a_rook:
+                        print(f"🆕 Újonc meccs XGBoost-tal: Elo H={elo_h:.0f} A={elo_a:.0f}")
                 except Exception as e:
                     print(f"⚠️ ML predict hiba ({algorithm}): {e}")
-                    res = None
+                    res = poisson_res
 
             if res is None:
                 res = poisson_res

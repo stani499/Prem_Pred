@@ -31,10 +31,27 @@ CHOICE_MAP     = {" 🏠  Hazai győzelem": "Hazai győzelem", " 🤝  Döntetle
 BTTS_MAP       = {" ✅  Igen (mindkettő szerez)": "Igen", " 🚫  Nem": "Nem"}
 
 # ════════════════════════════════════════════════════════════
+#  DB + PREDICTOR
+# ════════════════════════════════════════════════════════════
+@st.cache_resource
+def get_db(): return DataLayer()
+
+@st.cache_resource
+def get_predictor(): return PredictionEngine(get_db())
+
+db        = get_db()
+predictor = get_predictor()
+
+# ════════════════════════════════════════════════════════════
 #  FIXTURES – CSAK JSON FÁJLBÓL
+#  FIX: a team_mapping tuple-ként érkezik, hogy a st.cache_data
+#       hashelhesse, és ne függjön a db cache-rétegétől.
 # ════════════════════════════════════════════════════════════
 @st.cache_data(ttl=3600, show_spinner=False)
-def load_fixtures() -> tuple[list, str]:
+def load_fixtures(team_mapping_items: tuple) -> tuple[list, str]:
+    # Visszaalakítjuk dict-té a belső használathoz
+    team_mapping = dict(team_mapping_items)
+
     if not os.path.exists(FIXTURES_FILE):
         return [], "Fájl nem található"
     try:
@@ -63,8 +80,9 @@ def load_fixtures() -> tuple[list, str]:
 
             raw_home = fx.get('Home Team', fx.get('home', ''))
             raw_away = fx.get('Away Team', fx.get('away', ''))
-            home_mapped = get_db().team_mapping.get(raw_home, raw_home)
-            away_mapped = get_db().team_mapping.get(raw_away, raw_away)
+            # FIX: a paraméterként kapott mapping-et használjuk, nem get_db()-t
+            home_mapped = team_mapping.get(raw_home, raw_home)
+            away_mapped = team_mapping.get(raw_away, raw_away)
 
             clean.append({
                 'id':         str(fx.get('Match Number', fx.get('id', ''))),
@@ -82,17 +100,9 @@ def load_fixtures() -> tuple[list, str]:
     except Exception as e:
         return [], str(e)
 
-# ════════════════════════════════════════════════════════════
-#  DB + PREDICTOR
-# ════════════════════════════════════════════════════════════
-@st.cache_resource
-def get_db(): return DataLayer()
-
-@st.cache_resource
-def get_predictor(): return PredictionEngine(get_db())
-
-db        = get_db()
-predictor = get_predictor()
+# Segédfüggvény: mindig így hívd, hogy a cache helyesen működjön
+def get_fixtures() -> tuple[list, str]:
+    return load_fixtures(tuple(db.team_mapping.items()))
 
 def _db_has_data() -> bool:
     try:
@@ -126,12 +136,17 @@ def save_profile(p: dict):
     with open(PROFILE_FILE, 'w', encoding='utf-8') as f:
         json.dump(p, f, indent=4, ensure_ascii=False)
 
+def get_req_xp(level: int) -> int:
+    return 1000 + ((level - 1) // 10) * 200
+
 def add_xp(prof: dict, n: int):
     prof["user_xp"] += n
-    while prof["user_xp"] >= 1000:
+    req = get_req_xp(prof["user_level"])
+    while prof["user_xp"] >= req:
+        prof["user_xp"] -= req
         prof["user_level"] += 1
-        prof["user_xp"] -= 1000
         st.balloons()
+        req = get_req_xp(prof["user_level"])
 
 def computer_pick(res: dict) -> str:
     p = {'Hazai győzelem': res['home_win_prob'], 'Döntetlen': res['draw_prob'],
@@ -209,6 +224,12 @@ with st.sidebar:
                 st.session_state.admin_msg = ("success", "Profil törölve!")
                 st.rerun()
 
+            if st.button("🚀 +10 Szint (Teszteléshez)"):
+                st.session_state.profile["user_level"] += 10
+                save_profile(st.session_state.profile)
+                st.session_state.admin_msg = ("success", "10 szint hozzáadva a profilhoz!")
+                st.rerun()
+
             if st.button("🔄 Fixtures cache törlése"):
                 st.cache_data.clear()
                 st.session_state.admin_msg = ("success", "Cache törölve!")
@@ -230,8 +251,8 @@ tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
     "🎯 Tippjáték",
     "📊 Eredmények",
     "📅 Meccsek",
-    "👤 Tabella",
-    "📋 Profil & Napló",
+    "📋 Tabella",       
+    "👤 Profil & Napló", 
 ])
 
 # ════════════════════════════════════════════════════════════
@@ -295,7 +316,7 @@ with tab1:
 #  TAB 2 – TIPPELÉS FORDULÓNKÉNT (Master-Detail nézet)
 # ════════════════════════════════════════════════════════════
 with tab2:
-    fixtures_all, _ = load_fixtures()
+    fixtures_all, _ = get_fixtures()
     upcoming_all = sorted(
         [f for f in fixtures_all if not f.get('is_result')],
         key=lambda f: (f['date'], f.get('time', ''))
@@ -334,7 +355,7 @@ with tab2:
                 if sel_round != st.session_state.tip_round:
                     st.session_state.tip_round = sel_round
                     st.rerun()
-            
+
             round_fx = [f for f in upcoming_all if f['round'] == sel_round]
 
             with rc2:
@@ -405,7 +426,6 @@ with tab2:
                             margin-bottom: 4px;
                             box-shadow: 0 6px 28px rgba(0,0,0,0.45);
                         ">
-                            <!-- Header row -->
                             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
                                 <span style="
                                     font-size:12px;color:#8877bb;
@@ -414,9 +434,7 @@ with tab2:
                                 ">📅 {date_str} {time_str}</span>
                                 {tipped_badge_html}
                             </div>
-                            <!-- Teams row -->
                             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                                <!-- Home -->
                                 <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:10px;">
                                     <div style="
                                         width:72px;height:72px;
@@ -432,13 +450,11 @@ with tab2:
                                         text-align:center;line-height:1.25;
                                     ">{fx['home']}</span>
                                 </div>
-                                <!-- VS -->
                                 <div style="
                                     background:rgba(108,63,197,0.22);border:1px solid rgba(108,63,197,0.4);
                                     border-radius:10px;padding:6px 14px;
                                     font-weight:700;color:#9b59f5;font-size:13px;flex-shrink:0;
                                 ">VS</div>
-                                <!-- Away -->
                                 <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:10px;">
                                     <div style="
                                         width:72px;height:72px;
@@ -675,9 +691,10 @@ with tab3:
                             </span>
                         </div>""", unsafe_allow_html=True)
 
-
 # ════════════════════════════════════════════════════════════
-#  TAB 4 – Meccsnaptár
+#  TAB 4 – MECCSNAPTÁR
+#  FIX: dátum alapú rendezés (nem szöveg alapú) → augusztus elsőként
+#  FIX: alapértelmezetten a soron következő forduló nyílik meg
 # ════════════════════════════════════════════════════════════
 with tab4:
     st.markdown(
@@ -688,7 +705,7 @@ with tab4:
         unsafe_allow_html=True
     )
 
-    all_fixtures_t6, fx_status = load_fixtures()
+    all_fixtures_t6, fx_status = get_fixtures()
     upcoming_t6 = sorted(
         [f for f in all_fixtures_t6 if not f.get('is_result')],
         key=lambda f: (f['date'], f.get('time', ''))
@@ -709,9 +726,22 @@ with tab4:
         with f1:
             st.markdown('<p style="color:#9988bb;font-size:12px;font-weight:600;letter-spacing:1px;'
                         'text-transform:uppercase;margin-bottom:4px;">Forduló</p>', unsafe_allow_html=True)
+
+            # Soron következő forduló meghatározása: legközelebbi jövőbeli dátumú meccs fordulója
+            today_str = datetime.date.today().isoformat()
+            next_fx = next(
+                (f for f in upcoming_t6 if f['date'] >= today_str),
+                upcoming_t6[0] if upcoming_t6 else None
+            )
+            next_round = next_fx['round'] if next_fx else (all_rounds_t6[0] if all_rounds_t6 else None)
+            round_options = ["Összes"] + [f"{r}. forduló" for r in all_rounds_t6]
+            next_round_label = f"{next_round}. forduló" if next_round else "Összes"
+            default_round_idx = round_options.index(next_round_label) if next_round_label in round_options else 0
+
             sel_round_t6 = st.selectbox(
                 "Forduló",
-                ["Összes"] + [f"{r}. forduló" for r in all_rounds_t6],
+                round_options,
+                index=default_round_idx,
                 label_visibility="collapsed",
                 key="t6_round"
             )
@@ -760,7 +790,17 @@ with tab4:
                 'Saturday': 'Szombat', 'Sunday': 'Vasárnap'
             }
 
-            for date_str in sorted(grouped_t6.keys()):
+            def parse_date_safe(date_str):
+                """
+                FIX: valódi dátum alapú rendezés, nem szöveg alapú.
+                Így az augusztus (08) nem kerül a január (01) mögé.
+                """
+                try:
+                    return datetime.datetime.strptime(date_str, '%Y-%m-%d')
+                except ValueError:
+                    return datetime.datetime.min
+
+            for date_str in sorted(grouped_t6.keys(), key=parse_date_safe):
                 day_list = grouped_t6[date_str]
                 try:
                     d = datetime.datetime.strptime(date_str, '%Y-%m-%d')
@@ -843,7 +883,7 @@ with tab5:
 #  TAB 6 – PROFIL & NAPLÓ
 # ════════════════════════════════════════════════════════════
 with tab6:
-    fixtures_all, _ = load_fixtures()
+    fixtures_all, _ = get_fixtures()
     done_map = {(f['home'], f['away'], f['date']): f for f in fixtures_all if f.get('is_result')}
     changed = False
 
@@ -914,24 +954,153 @@ with tab6:
     if not history:
         st.info("ℹ️ Még nincs tipped. Menj a **🎯 Tippelés fordulónként** fülre!")
     else:
-        filt = st.selectbox("Szűrés:", ["Összes", "✅ Nyertes", "❌ Vesztes", "⏳ Függőben"],
-                            label_visibility="collapsed")
-        rows = history if filt == "Összes" else [h for h in history if filt in h.get("status", "")]
+        rows = history
         if not rows:
             st.info("Nincs a szűrőnek megfelelő tipped.")
         else:
-            col_map = {"date": "Dátum", "match": "Mérkőzés", "algorithm": "Algoritmus",
-                       "user_tip": "Tipped", "computer_tip": "Gép tippje",
-                       "score_tip": "Eredmény tipp", "btts_tip": "BTTS tipp",
-                       "real_result": "Valós eredmény", "status": "Státusz", "xp": "XP"}
-            df_h    = pd.DataFrame(rows)
-            df_show = df_h[[c for c in col_map if c in df_h.columns]].rename(columns=col_map)
-            st.dataframe(df_show, use_container_width=True, hide_index=True,
-                         column_config={"Státusz": st.column_config.TextColumn(width="medium"),
-                                        "XP":      st.column_config.TextColumn(width="small")})
+            st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
+
+            def _chip(label, correct, pending):
+                if pending:
+                    c  = "#9988bb"
+                    bg = "rgba(108,63,197,0.1)"
+                    bc = "rgba(108,63,197,0.25)"
+                elif correct:
+                    c  = "#2ecc71"
+                    bg = "rgba(46,204,113,0.12)"
+                    bc = "rgba(46,204,113,0.3)"
+                else:
+                    c  = "#e74c3c"
+                    bg = "rgba(231,76,60,0.1)"
+                    bc = "rgba(231,76,60,0.25)"
+                return (
+                    '<span style="background:' + bg + ';border:1px solid ' + bc + ';color:' + c + ';'
+                    'border-radius:8px;padding:3px 10px;font-size:12px;font-weight:700;">' + label + '</span>'
+                )
+
+            for h in rows:
+                status = h.get("status", "⏳ Függőben")
+                xp     = h.get("xp", "")
+                match  = h.get("match", "")
+                date   = h.get("date", "")
+                user_t = h.get("user_tip", "")
+                comp_t = h.get("computer_tip", "")
+                score  = h.get("score_tip") or "—"
+                btts   = h.get("btts_tip") or "—"
+                real   = h.get("real_result", "Még nincs lejátszva")
+                algo   = h.get("algorithm", "")
+
+                is_win     = "✅" in status
+                is_loss    = "❌" in status
+                is_pending = "⏳" in status
+                beat_comp  = "Gépet vert" in status
+
+                if is_win:
+                    border_color = "rgba(46,204,113,0.5)"
+                    accent_color = "#2ecc71"
+                    bg_grad      = "rgba(46,204,113,0.05)"
+                    status_label = "✅ Nyertes"
+                    status_bg    = "rgba(46,204,113,0.15)"
+                    status_bc    = "rgba(46,204,113,0.35)"
+                    real_color   = "#2ecc71"
+                elif is_loss:
+                    border_color = "rgba(231,76,60,0.45)"
+                    accent_color = "#e74c3c"
+                    bg_grad      = "rgba(231,76,60,0.04)"
+                    status_label = "❌ Vesztes"
+                    status_bg    = "rgba(231,76,60,0.12)"
+                    status_bc    = "rgba(231,76,60,0.3)"
+                    real_color   = "#e74c3c"
+                else:
+                    border_color = "rgba(108,63,197,0.35)"
+                    accent_color = "#9b59f5"
+                    bg_grad      = "rgba(108,63,197,0.04)"
+                    status_label = "⏳ Függőben"
+                    status_bg    = "rgba(108,63,197,0.15)"
+                    status_bc    = "rgba(108,63,197,0.35)"
+                    real_color   = "#fff"
+
+                # ── badge HTML-ek előre kiszámolva ──
+                beat_badge = (
+                    '<span style="background:rgba(243,156,18,0.2);border:1px solid rgba(243,156,18,0.4);'
+                    'color:#f39c12;border-radius:20px;padding:2px 8px;font-size:10px;font-weight:700;">🏆 Gépet vert!</span>'
+                    if beat_comp else ""
+                )
+                xp_badge = (
+                    '<span style="background:rgba(155,89,245,0.2);border:1px solid rgba(155,89,245,0.4);'
+                    'color:#9b59f5;border-radius:20px;padding:2px 10px;font-size:11px;font-weight:700;">⚡ ' + xp + '</span>'
+                    if xp else ""
+                )
+                notes_html = ""
+                for note in ["🎯 Pontos eredmény!", "🤝 BTTS eltalálva!"]:
+                    if note in status:
+                        notes_html += (
+                            '<span style="background:rgba(0,206,201,0.15);border:1px solid rgba(0,206,201,0.35);'
+                            'color:#00cec9;border-radius:20px;padding:2px 8px;font-size:10px;font-weight:700;">' + note + '</span>'
+                        )
+
+                # ── chip HTML-ek előre kiszámolva ──
+                user_chip = _chip(user_t, is_win, is_pending)
+                comp_chip = _chip(comp_t, (real == comp_t and not is_pending), is_pending)
+
+                # ── status span ──
+                status_span = (
+                    '<span style="background:' + status_bg + ';border:1px solid ' + status_bc + ';'
+                    'color:' + accent_color + ';border-radius:20px;padding:2px 10px;'
+                    'font-size:11px;font-weight:700;">' + status_label + '</span>'
+                )
+
+                # ── score / btts / real spans ──
+                score_span = '<span style="color:#c8b8ff;font-weight:700;">' + score + '</span>'
+                btts_span  = '<span style="color:#c8b8ff;font-weight:700;">' + btts + '</span>'
+                real_span  = '<span style="color:' + real_color + ';font-weight:700;">' + real + '</span>'
+                algo_span  = '<span style="color:#7766aa;font-size:11px;">' + algo + '</span>'
+
+                card = (
+                    '<div style="background:linear-gradient(160deg,' + bg_grad + ',' + bg_grad + ');'
+                    'border:1px solid ' + border_color + ';'
+                    'border-left:4px solid ' + accent_color + ';'
+                    'border-radius:14px;padding:16px 20px;margin-bottom:10px;">'
+
+                    # fejléc sor
+                    '<div style="display:flex;justify-content:space-between;align-items:flex-start;'
+                    'flex-wrap:wrap;gap:8px;margin-bottom:12px;">'
+                    '<div>'
+                    '<span style="font-family:\'Space Grotesk\',sans-serif;font-size:15px;'
+                    'font-weight:700;color:#fff;">' + match + '</span>'
+                    '<span style="font-size:11px;color:#7766aa;margin-left:10px;">📅 ' + date + '</span>'
+                    '</div>'
+                    '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">'
+                    + status_span + beat_badge + notes_html + xp_badge +
+                    '</div></div>'
+
+                    # adatok sor
+                    '<div style="display:flex;flex-wrap:wrap;gap:20px;font-size:13px;">'
+
+                    '<div><div style="font-size:10px;color:#554488;text-transform:uppercase;'
+                    'letter-spacing:1px;margin-bottom:4px;">Tipped</div>' + user_chip + '</div>'
+
+                    '<div><div style="font-size:10px;color:#554488;text-transform:uppercase;'
+                    'letter-spacing:1px;margin-bottom:4px;">Gép tippje</div>' + comp_chip + '</div>'
+
+                    '<div><div style="font-size:10px;color:#554488;text-transform:uppercase;'
+                    'letter-spacing:1px;margin-bottom:4px;">Eredmény tipp</div>' + score_span + '</div>'
+
+                    '<div><div style="font-size:10px;color:#554488;text-transform:uppercase;'
+                    'letter-spacing:1px;margin-bottom:4px;">BTTS</div>' + btts_span + '</div>'
+
+                    '<div><div style="font-size:10px;color:#554488;text-transform:uppercase;'
+                    'letter-spacing:1px;margin-bottom:4px;">Valós eredmény</div>' + real_span + '</div>'
+
+                    '<div style="margin-left:auto;text-align:right;">'
+                    '<div style="font-size:10px;color:#554488;text-transform:uppercase;'
+                    'letter-spacing:1px;margin-bottom:4px;">Algoritmus</div>' + algo_span + '</div>'
+
+                    '</div></div>'
+                )
+                st.markdown(card, unsafe_allow_html=True)
 
         if len(history) >= 3:
-
             st.markdown('<p style="font-family:Space Grotesk,sans-serif;font-weight:700;'
                         'color:#c8b8ff;font-size:15px;margin-top:20px;">📈 Teljesítmény trend</p>',
                         unsafe_allow_html=True)

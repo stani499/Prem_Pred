@@ -201,9 +201,22 @@ class LogisticModel:
     # ──────────────────────────────────────────────────────────────
     #  Tanítóhalmaz előkészítése
     # ──────────────────────────────────────────────────────────────
-    def prepare_dataset(self, seasons=('2023/2024', '2024/2025')):
-        seasons_str   = ','.join([f"'{s}'" for s in seasons])
-        df_matches    = self.db.con.execute(
+    def prepare_dataset(self, seasons=None):
+    # Ha nincs megadva, automatikusan az adatbázisból olvassa ki
+        if seasons is None:
+            try:
+                all_seasons = self.db.con.execute(
+                    "SELECT DISTINCT Season FROM matches ORDER BY Season ASC"
+             ).df()["Season"].tolist()
+                # Az utolsó (aktuális, folyamatban lévő) szezont kizárjuk
+                seasons = tuple(all_seasons[:-1]) if len(all_seasons) > 1 else tuple(all_seasons)
+                print(f"📅 Tanítási szezonok (auto): {seasons}")
+            except Exception as e:
+                print(f"⚠️ Szezon-lekérdezés hiba: {e}")
+                seasons = ('2023/2024', '2024/2025')  # fallback
+
+        seasons_str = ','.join([f"'{s}'" for s in seasons])
+        df_matches  = self.db.con.execute(
             f"SELECT * FROM matches WHERE Season IN ({seasons_str}) ORDER BY Date ASC"
         ).df()
 

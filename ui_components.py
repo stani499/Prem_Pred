@@ -69,6 +69,42 @@ def logo_img_tag(team: str, size: int = 40) -> str:
     return (f'<img src="data:image/png;base64,{b}" '
             f'style="width:{size}px;height:{size}px;object-fit:contain;vertical-align:middle;">'
             if b else "⚽")
+    
+def get_rank_info(level: int) -> tuple[str, str, str]:
+    """
+    Visszaadja a szinthez tartozó rang nevét, egy emojit, és egy CSS színkódot.
+    A rangok 10 szintenként váltanak.
+    """
+    # Kiszámoljuk a "tier"-t (sávot). 
+    # Pl. level 4 // 10 = 0 (1. sáv)
+    # Pl. level 15 // 10 = 1 (2. sáv)
+    # Pl. level 32 // 10 = 3 (4. sáv)
+    tier = level // 10
+    
+    ranks = {
+        0: ("Újonc", "🌱", "#2ecc71"),                  # Szint 0-9
+        1: ("Amatőr Tippelő", "🎟️", "#2ecc71"),         # Szint 10-19
+        2: ("Videóelemző", "📼", "#3498db"),            # Szint 20-29
+        3: ("xG Vadász", "🎯", "#9b59f5"),              # Szint 30-39
+        4: ("Adatbúvár", "📊", "#f1c40f"),              # Szint 40-49
+        5: ("Elemző Tanonc", "📈", "#e67e22"),          # Szint 50-59
+        6: ("Taktikai Elemző", "🧠", "#e74c3c"),         # Szint 60-69
+        7: ("Bukméker Rémülete", "💸", "#fd79a8"),      # Szint 70-79
+        8: ("Prediktív Látnok", "🤖", "#00cec9"),       # Szint 80-89
+        9: ("Predikciós Mester", "🔮", "linear-gradient(135deg, #f1c40f, #e67e22)"), # Szint 90-99
+    }
+    
+    # Ha valaki eléri a 100-as szintet (tier 10 vagy afölött)
+    if tier >= 10:
+        return ("A Futball Istene", "👑", "linear-gradient(135deg, #ff9f43, #ff6b6b)")
+    
+    return ranks.get(tier, ("Fotelkommentátor", "🛋️", "#95a5a6"))
+    
+    # Ha a szint 10 vagy afölötti, akkor megkapja a max rangot
+    if level >= 10:
+        return ("Látnok", "👁️", "linear-gradient(135deg, #f1c40f, #e67e22)")
+    
+    return ranks.get(level, ("Újonc", "🌱", "#2ecc71"))
 
 def inject_css(bg_path: str = "kepek/gyep.jpg"):
     bg = file_to_b64(bg_path)
@@ -105,7 +141,14 @@ def render_header(logo_path: str = "kepek/logo2.png"):
 
 def render_sidebar_profile(prof: dict):
     win_rate = int(prof["correct_tips"] / prof["total_tips"] * 100) if prof["total_tips"] > 0 else 0
-    xp_pct = min(100, int(prof["user_xp"] / 1000 * 100))
+    
+    # Dinamikus XP limit kiszámítása
+    req_xp = 1000 + ((prof['user_level'] - 1) // 10) * 200
+    xp_pct = min(100, int(prof["user_xp"] / req_xp * 100))
+    
+    # Rang lekérése a jelenlegi szint alapján
+    rank_name, rank_icon, rank_color = get_rank_info(prof['user_level'])
+    
     st.markdown(f"""
         <div style="background:rgba(22,16,45,0.8);border:1px solid rgba(108,63,197,0.3);
                     border-radius:14px;padding:14px 16px;margin-bottom:16px;">
@@ -115,11 +158,11 @@ def render_sidebar_profile(prof: dict):
                             display:flex;align-items:center;justify-content:center;font-size:18px;">👤</div>
                 <div>
                     <div style="font-weight:700;color:#fff;font-size:14px;">{prof['username']}</div>
-                    <div style="font-size:11px;color:#9b59f5;">Szint {prof['user_level']} · Analyst Pro</div>
+                    <div style="font-size:11px;color:#9b59f5;">Szint {prof['user_level']} · {rank_icon} {rank_name}</div>
                 </div>
             </div>
             <div style="display:flex;justify-content:space-between;font-size:12px;color:#9988bb;margin-bottom:6px;">
-                <span>XP: {prof['user_xp']} / 1000</span>
+                <span>XP: {prof['user_xp']} / {req_xp}</span>
                 <span>Találati arány: {win_rate}%</span>
             </div>
             <div style="background:rgba(108,63,197,0.2);border-radius:4px;height:6px;">
@@ -128,18 +171,31 @@ def render_sidebar_profile(prof: dict):
             </div>
         </div>
     """, unsafe_allow_html=True)
-
+    
 def render_profile_card(prof: dict):
-    xp_pct = min(100, int(prof["user_xp"] / 1000 * 100))
+    # Dinamikus XP limit kiszámítása
+    req_xp = 1000 + ((prof['user_level'] - 1) // 10) * 200
+    xp_pct = min(100, int(prof["user_xp"] / req_xp * 100))
+    
+    # Rang lekérése
+    rank_name, rank_icon, rank_color = get_rank_info(prof['user_level'])
+    
+    # Ha a szín nem gradiens, akkor solid hátteret adunk
+    bg_style = f"background: {rank_color};" if "gradient" not in rank_color else f"background: {rank_color};"
+    
     st.markdown(f"""
         <div class="profile-card">
             <div class="profile-avatar">👤</div>
             <div class="profile-name">{prof['username']}</div>
-            <div><span class="badge-analyst">Analyst Pro</span></div>
+            <div>
+                <span class="badge-analyst" style="{bg_style} color:#fff; border: 1px solid rgba(255,255,255,0.2);">
+                    {rank_icon} {rank_name}
+                </span>
+            </div>
             <div class="level-label">Jelenlegi szint</div>
             <div class="level-value">{prof['user_level']}</div>
             <div class="xp-bar-bg"><div class="xp-bar-fill" style="width:{xp_pct}%;"></div></div>
-            <div class="xp-text">📈 {prof['user_xp']} / 1000 XP</div>
+            <div class="xp-text">📈 {prof['user_xp']} / {req_xp} XP</div>
         </div>
     """, unsafe_allow_html=True)
 
@@ -419,19 +475,79 @@ def render_tipping_match_card(
         st.markdown("<br>", unsafe_allow_html=True)
         return
 
-    with st.form(form_key, border=False):
-        st.markdown('<div class="section-title" style="margin-top:4px;"> 🎯 Add le a tippedet</div>', unsafe_allow_html=True)
-        col_out, col_sc, col_bt = st.columns([2, 1, 1])
-        with col_out:
-            uout = st.radio("Kimenetel", list(choice_map.keys()), horizontal=True, label_visibility="collapsed", key=f"out_{form_key}")
-        with col_sc:
-            stip = st.selectbox("Pontos eredmény", score_opts, label_visibility="visible", key=f"sc_{form_key}")
-        with col_bt:
-            btip = st.radio("BTTS", list(btts_map.keys()), label_visibility="visible", key=f"btts_{form_key}")
+    # Kártya stílust a [data-testid="stForm"] konténerre húzzuk CSS-sel.
+    st.markdown(
+        '<style>'
+        '[data-testid="stForm"] {'
+        '  background: linear-gradient(160deg, #1c1240 0%, #110c28 100%) !important;'
+        '  border: 1px solid rgba(108,63,197,0.4) !important;'
+        '  border-radius: 18px !important;'
+        '  padding: 22px 24px 18px !important;'
+        '  box-shadow: 0 6px 28px rgba(0,0,0,0.45) !important;'
+        '}'
+        '</style>',
+        unsafe_allow_html=True
+    )
 
-        submitted = st.form_submit_button(" ✅ Tipp rögzítése", use_container_width=True)
-        
+    st.markdown(
+        '<div style="display:flex;align-items:center;gap:10px;margin-bottom:6px;">'
+        '<div style="width:3px;height:20px;background:linear-gradient(180deg,#6c3fc5,#9b59f5);'
+        'border-radius:2px;flex-shrink:0;"></div>'
+        '<span style="font-family:\'Space Grotesk\',sans-serif;font-size:15px;font-weight:700;'
+        'color:#c8b8ff;">🎯 Add le a tippedet</span>'
+        '</div>',
+        unsafe_allow_html=True
+    )
+
+    with st.form(form_key, border=False):
+        col_outcome, col_score, col_btts = st.columns([3, 2, 2], gap="large")
+
+        with col_outcome:
+            st.markdown(
+                '<p style="font-size:10px;color:#7766aa;text-transform:uppercase;'
+                'letter-spacing:1.5px;font-weight:700;margin-bottom:2px;">Kimenetel</p>',
+                unsafe_allow_html=True)
+            uout = st.radio(
+                "Kimenetel", list(choice_map.keys()),
+                label_visibility="collapsed", key=f"out_{form_key}"
+            )
+
+        with col_score:
+            st.markdown(
+                '<p style="font-size:10px;color:#7766aa;text-transform:uppercase;'
+                'letter-spacing:1.5px;font-weight:700;margin-bottom:2px;">Végeredmény</p>',
+                unsafe_allow_html=True)
+            s1, s_sep, s2 = st.columns([5, 1, 5])
+            with s1:
+                home_goals = st.number_input(
+                    home, min_value=0, max_value=20, value=1, step=1,
+                    key=f"hg_{form_key}", label_visibility="visible"
+                )
+            with s_sep:
+                st.markdown(
+                    "<div style='text-align:center;padding-top:30px;"
+                    "font-size:20px;color:#554488;font-weight:700;'>–</div>",
+                    unsafe_allow_html=True)
+            with s2:
+                away_goals = st.number_input(
+                    away, min_value=0, max_value=20, value=0, step=1,
+                    key=f"ag_{form_key}", label_visibility="visible"
+                )
+
+        with col_btts:
+            st.markdown(
+                '<p style="font-size:10px;color:#7766aa;text-transform:uppercase;'
+                'letter-spacing:1.5px;font-weight:700;margin-bottom:2px;">BTTS</p>',
+                unsafe_allow_html=True)
+            btip = st.radio(
+                "BTTS", list(btts_map.keys()),
+                label_visibility="collapsed", key=f"btts_{form_key}"
+            )
+
+        st.markdown("<div style='height:6px'></div>", unsafe_allow_html=True)
+        submitted = st.form_submit_button("✅  Tipp rögzítése", use_container_width=True)
         if submitted:
-            on_submit(choice_map[uout], stip if stip != "Egyéb" else None, btts_map[btip])
+            score_str = f"{int(home_goals)}-{int(away_goals)}"
+            on_submit(choice_map[uout], score_str, btts_map[btip])
             
     st.markdown("<br>", unsafe_allow_html=True)

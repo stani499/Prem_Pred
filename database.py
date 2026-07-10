@@ -105,7 +105,7 @@ class DataLayer:
                 try:
                     df = pd.read_csv(path).copy()
                     df['Season'] = s_name
-                    df['Date']   = pd.to_datetime(df['Date'], dayfirst=True)
+                    df['Date'] = pd.to_datetime(df['Date'], dayfirst=True).dt.strftime('%Y-%m-%d')
                     all_data.append(df[cols].rename(columns={'AS': 'AS_'}))
                 except Exception as e:
                     print(f"Hiba a {path} feldolgozásakor: {e}")

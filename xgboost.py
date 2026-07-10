@@ -551,7 +551,7 @@ class XGBoostModel:
         # FIX: optimalizált ensemble súlyokat használjuk
         if self.use_ensemble and self.lgb_model is not None:
             lgb_raw   = self.lgb_model.predict(X_scaled)
-            lgb_proba = lgb_raw[0] if len(lgb_raw.shape) > 1 else lgb_raw
+            lgb_proba = np.array(lgb_raw).reshape(-1, 3)[0]
             w_xgb, w_lgb = self.ensemble_w
             probs = w_xgb * xgb_proba + w_lgb * lgb_proba
         else:
