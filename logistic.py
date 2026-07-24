@@ -171,7 +171,7 @@ class LogisticModel:
               AND Date < '{date}'
             ORDER BY Date DESC LIMIT {n}
         """
-        df = self.db.con.execute(query).df()
+        df = self.db.execute_query(query)
 
         if len(df) == 0:
             return None
@@ -213,9 +213,9 @@ class LogisticModel:
     def prepare_dataset(self, seasons=None):
         if seasons is None:
             try:
-                all_seasons = self.db.con.execute(
+                all_seasons = self.db.execute_query(
                     "SELECT DISTINCT Season FROM matches ORDER BY Season ASC"
-                ).df()["Season"].tolist()
+                )["Season"].tolist()
                 
                 # JAVÍTÁS: Itt biztosan kivettük a levágást!
                 seasons = tuple(all_seasons)
@@ -226,9 +226,9 @@ class LogisticModel:
                 seasons = ('2023/2024', '2024/2025')
 
         seasons_str = ','.join([f"'{s}'" for s in seasons])
-        df_matches  = self.db.con.execute(
+        df_matches  = self.db.execute_query(
             f"SELECT * FROM matches WHERE Season IN ({seasons_str}) ORDER BY Date ASC"
-        ).df()
+        )
 
         features, targets = [], []
 

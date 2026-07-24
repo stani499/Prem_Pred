@@ -1,207 +1,313 @@
-import duckdb
-import pandas as pd
+"""
+database.py  –  Adatbázis-réteg (DataLayer)
+============================================
+Felelős minden DuckDB-kommunikációért:
+  • táblák létrehozása induláskor
+  • mérkőzésadatok betöltése CSV-fájlokból és a football-data.co.uk élő feed-jéből
+  • xG (várható gólok) szinkronizálása az Understat API-ról
+  • bajnoki tabella kiszámítása és mentése
+  • H2H (egymás elleni) előzmények lekérdezése
+  • thread-biztos lekérdezések (threading.RLock – re-entrant, deadlock-mentes)
+"""
+
 import os
 import threading
+
+import duckdb
+import pandas as pd
 from understatapi import UnderstatClient
 
 
 class DataLayer:
+    """
+    Egyetlen belépési pont az adatbázis felé.
+    Streamlit-ben @st.cache_resource-szal példányosítjuk, így
+    az egész alkalmazásban egyetlen példány él.
+    """
+
     def __init__(self):
-        self.lock = threading.Lock()
-        self.con = duckdb.connect('premier_league.db', config={
-            'worker_threads': 1,
-            'access_mode': 'READ_WRITE'
+        # RLock (re-entrant lock): ugyanaz a szál többször is felveheti egymásba ágyazva,
+        # ami szükséges, mert pl. update_league_standings() lock alatt hívja
+        # az execute_query()-t, ami szintén lock-ot vesz fel.
+        # Sima threading.Lock()-kal ez deadlock lenne.
+        self.lock = threading.RLock()
+        self.con  = duckdb.connect("premier_league.db", config={
+            "worker_threads": 1,    # egyszerű app → 1 szál elegendő
+            "access_mode":    "READ_WRITE",
         })
 
+        # Csapatnév-leképzések: JSON / Understat eltérő nevek → egységes belső név
         self.team_mapping = {
             # JSON rövidítések
-            'Man Utd':              'Man United',
-            'Spurs':                'Tottenham',
-            # Understat névjavítások
-            'Manchester City':      'Man City',
-            'Manchester United':    'Man United',
-            'Newcastle United':     'Newcastle',
-            'Nottingham Forest':    "Nott'm Forest",
-            'Wolverhampton Wanderers': 'Wolves',
-            'Sheffield United':     'Sheffield United',
-            'West Bromwich Albion': 'West Brom',
-            'Leicester':            'Leicester',
-            'Leeds':                'Leeds',
-            'Burnley':              'Burnley',
-            'Norwich':              'Norwich',
-            'Watford':              'Watford',
-            'Luton':                'Luton',
-            'Tottenham':            'Tottenham',
-            'Brighton':             'Brighton',
-            'Bournemouth':          'Bournemouth',
-            'Brentford':            'Brentford',
-            'Fulham':               'Fulham',
-            'Aston Villa':          'Aston Villa',
-            'Crystal Palace':       'Crystal Palace',
-            'Everton':              'Everton',
-            'Southampton':          'Southampton',
-            'Arsenal':              'Arsenal',
-            'Chelsea':              'Chelsea',
-            'Liverpool':            'Liverpool',
-            'West Ham':             'West Ham',
+            "Man Utd":                  "Man United",
+            "Spurs":                    "Tottenham",
+            # Understat API teljes nevek → belső rövidített nevek
+            "Manchester City":          "Man City",
+            "Manchester United":        "Man United",
+            "Newcastle United":         "Newcastle",
+            "Nottingham Forest":        "Nott'm Forest",
+            "Wolverhampton Wanderers":  "Wolves",
+            "West Bromwich Albion":     "West Brom",
+            # A többi csapatnév önmagával egyezik; meghagyjuk a karbantarthatóság miatt
+            "Sheffield United": "Sheffield United",
+            "Leicester":        "Leicester",
+            "Leeds":            "Leeds",
+            "Burnley":          "Burnley",
+            "Norwich":          "Norwich",
+            "Watford":          "Watford",
+            "Luton":            "Luton",
+            "Tottenham":        "Tottenham",
+            "Brighton":         "Brighton",
+            "Bournemouth":      "Bournemouth",
+            "Brentford":        "Brentford",
+            "Fulham":           "Fulham",
+            "Aston Villa":      "Aston Villa",
+            "Crystal Palace":   "Crystal Palace",
+            "Everton":          "Everton",
+            "Southampton":      "Southampton",
+            "Arsenal":          "Arsenal",
+            "Chelsea":          "Chelsea",
+            "Liverpool":        "Liverpool",
+            "West Ham":         "West Ham",
         }
+
         self.create_tables()
 
-    # ──────────────────────────────────────────────────────────────
-    #  Thread-safe lekérdezés
-    # ──────────────────────────────────────────────────────────────
-    def execute_query(self, query):
+    # ── Thread-biztos lekérdezés ───────────────────────────────────────
+    def execute_query(self, query: str, params: list = None) -> pd.DataFrame:
+        """
+        Egyetlen helyen kezel minden SELECT-et; lock alatt fut.
+        Ha `params` meg van adva, paraméteres lekérdezésként hajtja végre
+        (? placeholder-ek a query-ben), ami megakadályozza az SQL injection-t.
+        """
         with self.lock:
+            if params:
+                return self.con.execute(query, params).df()
             return self.con.execute(query).df()
 
-    # ──────────────────────────────────────────────────────────────
-    #  Tábla-létrehozás
-    # ──────────────────────────────────────────────────────────────
+    @staticmethod
+    def _safe_name(name: str) -> str:
+        """
+        Minimális sanitizálás dinamikus SQL-be fűzött csapatnevekhez.
+        Idézőjelet duplázza (standard SQL escape), és levágja a vezető/záró
+        szóközöket. Ahol lehetséges, használj paraméteres lekérdezést (?) helyette.
+        """
+        return name.replace("'", "''").strip()
+
+    # ── Tábla-inicializálás ───────────────────────────────────────────
     def create_tables(self):
+        """
+        Létrehozza az összes szükséges táblát, ha még nem léteznek.
+        Hívódik: __init__-ben, azaz alkalmazás indításakor egyszer.
+        """
         self.con.execute("""
             CREATE TABLE IF NOT EXISTS matches (
-                Season TEXT, Date DATE, HomeTeam TEXT, AwayTeam TEXT,
-                FTHG INTEGER, FTAG INTEGER, FTR TEXT,
-                HS INTEGER, AS_ INTEGER, HST INTEGER, AST INTEGER,
-                HxG REAL, AxG REAL
+                Season  TEXT,
+                Date    DATE,
+                HomeTeam TEXT,
+                AwayTeam TEXT,
+                FTHG    INTEGER,   -- Full-Time Home Goals
+                FTAG    INTEGER,   -- Full-Time Away Goals
+                FTR     TEXT,      -- Full-Time Result: H / D / A
+                HS      INTEGER,   -- Home Shots
+                AS_     INTEGER,   -- Away Shots
+                HST     INTEGER,   -- Home Shots on Target
+                AST     INTEGER,   -- Away Shots on Target
+                HxG     REAL,      -- Home Expected Goals (Understat)
+                AxG     REAL       -- Away Expected Goals (Understat)
             )
         """)
         self.con.execute("""
             CREATE TABLE IF NOT EXISTS league_standings (
                 team_name TEXT PRIMARY KEY,
-                played INTEGER, points INTEGER,
-                won INTEGER, draw INTEGER, lost INTEGER,
-                gf INTEGER, ga INTEGER,
-                avg_goals REAL, avg_5 REAL, avg_10 REAL
+                played    INTEGER,
+                points    INTEGER,
+                won       INTEGER,
+                draw      INTEGER,
+                lost      INTEGER,
+                gf        INTEGER,   -- Scored goals
+                ga        INTEGER,   -- Conceded goals
+                avg_goals REAL,      -- Szezonátlag gól/meccs
+                avg_5     REAL,      -- Utolsó 5 meccs gólátlaga
+                avg_10    REAL       -- Utolsó 10 meccs gólátlaga
             )
         """)
         self.con.execute("""
             CREATE TABLE IF NOT EXISTS user_profile (
-                username TEXT,
-                coins   INTEGER DEFAULT 2480,
-                xp      INTEGER DEFAULT 2450,
-                level   INTEGER DEFAULT 24,
-                correct_tips INTEGER DEFAULT 0,
-                total_tips   INTEGER DEFAULT 0
+                username        TEXT PRIMARY KEY,
+                xp              INTEGER DEFAULT 0,
+                user_level      INTEGER DEFAULT 1,
+                correct_tips    INTEGER DEFAULT 0,
+                total_tips      INTEGER DEFAULT 0,
+                max_streak      INTEGER DEFAULT 0,
+                current_streak  INTEGER DEFAULT 0,
+                beat_computer   INTEGER DEFAULT 0,
+                credits         INTEGER DEFAULT 0,
+                history_json    TEXT    DEFAULT '[]'   -- JSON-sorozat a tippelési naplóhoz
             )
         """)
         self.con.execute("""
             CREATE TABLE IF NOT EXISTS all_fixtures (
-                Date DATE,
-                Team TEXT,
-                Opponent TEXT,
-                Competition TEXT
+                Date        DATE,
+                Team        TEXT,
+                Opponent    TEXT,
+                Competition TEXT   -- pl. "Premier League", "FA Cup", "Champions League"
             )
         """)
 
-    # ──────────────────────────────────────────────────────────────
-    #  Adatfrissítés (CSV + Understat xG)
-    # ──────────────────────────────────────────────────────────────
+    # ── Adatfrissítés: CSV + élő feed ────────────────────────────────
     def update_data(self):
+        """
+        Betölti az összes elérhető szezon adatát:
+          1. Helyi CSV-fájlokból (2020/21 – 2025/26)
+          2. football-data.co.uk élő feed-jéből (2026/27 – ha már van adat)
+        Utána meghívja az xG-szinkronizálást is.
+        """
         all_data = []
-        cols = ['Season', 'Date', 'HomeTeam', 'AwayTeam',
-                'FTHG', 'FTAG', 'FTR', 'HS', 'AS', 'HST', 'AST']
+        cols = [
+            "Season", "Date", "HomeTeam", "AwayTeam",
+            "FTHG", "FTAG", "FTR", "HS", "AS", "HST", "AST",
+        ]
+
         local_files = {
-            '2020/2021': 'data/20-21.csv',
-            '2021/2022': 'data/21-22.csv',
-            '2022/2023': 'data/22-23.csv',
-            '2023/2024': 'data/23-24.csv',
-            '2024/2025': 'data/24-25.csv',
+            "2020/2021": "data/20-21.csv",
+            "2021/2022": "data/21-22.csv",
+            "2022/2023": "data/22-23.csv",
+            "2023/2024": "data/23-24.csv",
+            "2024/2025": "data/24-25.csv",
+            "2025/2026": "data/25-26.csv",
         }
-        for s_name, path in local_files.items():
+
+        for season_name, path in local_files.items():
             if os.path.exists(path):
                 try:
                     df = pd.read_csv(path).copy()
-                    df['Season'] = s_name
-                    df['Date'] = pd.to_datetime(df['Date'], dayfirst=True).dt.strftime('%Y-%m-%d')
-                    all_data.append(df[cols].rename(columns={'AS': 'AS_'}))
+                    df["Season"] = season_name
+                    df["Date"]   = pd.to_datetime(df["Date"], dayfirst=True).dt.strftime("%Y-%m-%d")
+                    all_data.append(df[cols].rename(columns={"AS": "AS_"}))
+                    print(f"✅ Betöltve: {path} ({len(df)} meccs)")
                 except Exception as e:
-                    print(f"Hiba a {path} feldolgozásakor: {e}")
+                    print(f"❌ Hiba – {path}: {e}")
+            else:
+                print(f"⚠️ CSV nem található, kihagyva: {path}")
+
+        # Élő feed: a 2026/27-es szezon adatai (amint elérhetők)
+        LIVE_URL = "https://www.football-data.co.uk/mmz4281/2627/E0.csv"
         try:
-            url = "https://www.football-data.co.uk/mmz4281/2526/E0.csv"
-            df_curr = pd.read_csv(url).copy()
-            df_curr['Season'] = '2025/2026'
-            df_curr['Date']   = pd.to_datetime(df_curr['Date'], dayfirst=True)
-            all_data.append(df_curr[cols].rename(columns={'AS': 'AS_'}))
+            df_live = pd.read_csv(LIVE_URL).copy()
+            df_live["Season"] = "2026/2027"
+            df_live["Date"]   = pd.to_datetime(df_live["Date"], dayfirst=True)
+            all_data.append(df_live[cols].rename(columns={"AS": "AS_"}))
+            print(f"✅ 2026/27 élő adat letöltve ({len(df_live)} meccs).")
         except Exception:
-            pass
+            # Ez normális a szezon kezdete előtt – nem kell hibaüzenet
+            print("ℹ️ 2026/27 élő adat még nem érhető el.")
 
         if all_data:
-            final_df = pd.concat(all_data, ignore_index=True)
-            final_df['HxG'] = None
-            final_df['AxG'] = None
+            final_df         = pd.concat(all_data, ignore_index=True)
+            final_df["HxG"]  = None   # xG-t az update_all_xg tölti ki
+            final_df["AxG"]  = None
             with self.lock:
                 self.con.execute("DELETE FROM matches")
-                self.con.append('matches', final_df)
-            self.update_all_xg()
+                self.con.append("matches", final_df)
+            self.update_all_xg()   # xG-szinkronizálás Understat-ről
 
+    # ── xG szinkronizálás (Understat) ────────────────────────────────
     def update_all_xg(self):
-        understat  = UnderstatClient()
-        seasons    = ["2020", "2021", "2022", "2023", "2024", "2025"]
+        """
+        Az Understat API-ról letölti az xG (várható gólok) értékeket
+        2020-tól az aktuális szezonig, és visszaírja a `matches` táblába.
+        Ha egy szezon nem érhető el, csendesen kihagyja.
+        """
+        understat   = UnderstatClient()
+        seasons     = ["2020", "2021", "2022", "2023", "2024", "2025"]
         all_xg_data = []
 
         for year in seasons:
             try:
-                matches_raw = understat.league(league="EPL").get_match_data(season=year)
-                df_temp = pd.DataFrame(matches_raw)
-                df_temp = df_temp[df_temp['isResult'] == True].copy()
-                df_year = pd.DataFrame()
-                df_year['Date_US']         = pd.to_datetime(df_temp['datetime']).dt.date
-                df_year['HomeTeam_Mapped'] = df_temp['h'].apply(lambda x: x['title'])
-                df_year['HxG_val']         = df_temp['xG'].apply(lambda x: float(x['h']))
-                df_year['AxG_val']         = df_temp['xG'].apply(lambda x: float(x['a']))
-                all_xg_data.append(df_year)
+                raw = understat.league(league="EPL").get_match_data(season=year)
+                df  = pd.DataFrame(raw)
+                df  = df[df["isResult"] == True].copy()
+
+                row = pd.DataFrame({
+                    "Date_US":         pd.to_datetime(df["datetime"]).dt.date,
+                    "HomeTeam_Mapped": df["h"].apply(lambda x: x["title"]),
+                    "HxG_val":         df["xG"].apply(lambda x: float(x["h"])),
+                    "AxG_val":         df["xG"].apply(lambda x: float(x["a"])),
+                })
+                all_xg_data.append(row)
             except Exception:
+                # Hálózati hiba vagy hiányzó szezon → kihagyjuk, nem omlik el az app
                 pass
 
         if not all_xg_data:
             return
 
-        df_total_xg = pd.concat(all_xg_data, ignore_index=True)
-        df_total_xg['HomeTeam_Mapped'] = df_total_xg['HomeTeam_Mapped'].replace(self.team_mapping)
+        df_xg = pd.concat(all_xg_data, ignore_index=True)
+        df_xg["HomeTeam_Mapped"] = df_xg["HomeTeam_Mapped"].replace(self.team_mapping)
 
         with self.lock:
             df_matches = self.con.execute("SELECT * FROM matches").df()
 
-        df_matches['Date'] = pd.to_datetime(df_matches['Date']).dt.date
-        if 'HxG' in df_matches.columns:
-            df_matches = df_matches.drop(columns=['HxG', 'AxG'])
+        df_matches["Date"] = pd.to_datetime(df_matches["Date"]).dt.date
+        if "HxG" in df_matches.columns:
+            df_matches = df_matches.drop(columns=["HxG", "AxG"])
 
+        # Összekapcsoljuk dátum + hazai csapat alapján
         df_merged = pd.merge(
-            df_matches, df_total_xg,
-            left_on=['Date', 'HomeTeam'],
-            right_on=['Date_US', 'HomeTeam_Mapped'],
-            how='left'
+            df_matches, df_xg,
+            left_on=["Date", "HomeTeam"],
+            right_on=["Date_US", "HomeTeam_Mapped"],
+            how="left",
         )
-        df_merged['HxG'] = df_merged['HxG_val']
-        df_merged['AxG'] = df_merged['AxG_val']
-        df_final = df_merged.drop(columns=['Date_US', 'HomeTeam_Mapped', 'HxG_val', 'AxG_val'])
-        df_final['Date'] = pd.to_datetime(df_final['Date'])
+        # Ha az Understat duplikált sort ad vissza (ritka), az elsőt tartjuk meg
+        df_merged = df_merged.drop_duplicates(
+            subset=["Date", "HomeTeam", "AwayTeam"], keep="first"
+        )
+        df_merged["HxG"] = df_merged["HxG_val"]
+        df_merged["AxG"] = df_merged["AxG_val"]
+        df_final = df_merged.drop(
+            columns=["Date_US", "HomeTeam_Mapped", "HxG_val", "AxG_val"]
+        )
+        df_final["Date"] = pd.to_datetime(df_final["Date"])
 
         with self.lock:
             self.con.execute("DELETE FROM matches")
-            self.con.append('matches', df_final)
+            self.con.append("matches", df_final)
 
-    # ──────────────────────────────────────────────────────────────
-    #  H2H előzmények
-    # ──────────────────────────────────────────────────────────────
-    def get_h2h_history(self, home_team, away_team, limit=10):
-        h = home_team.replace("'", "''")
-        a = away_team.replace("'", "''")
-        query = f"""
-            SELECT Date, HomeTeam, AwayTeam, FTHG, FTAG, FTR FROM matches
-            WHERE (HomeTeam = '{h}' AND AwayTeam = '{a}')
-               OR (HomeTeam = '{a}' AND AwayTeam = '{h}')
-            ORDER BY Date DESC LIMIT {int(limit)}
+        print(f"✅ xG adatok szinkronizálva ({len(df_final)} meccs).")
+
+    # ── H2H előzmények ────────────────────────────────────────────────
+    def get_h2h_history(self, home_team: str, away_team: str, limit: int = 10) -> pd.DataFrame:
         """
-        return self.execute_query(query)
+        Visszaadja a két csapat legutóbbi `limit` egymás elleni meccsét,
+        dátum szerint csökkenő sorrendben.
+        Paraméteres lekérdezést használ az SQL injection ellen.
+        """
+        return self.execute_query("""
+            SELECT Date, HomeTeam, AwayTeam, FTHG, FTAG, FTR
+            FROM matches
+            WHERE (HomeTeam = ? AND AwayTeam = ?)
+               OR (HomeTeam = ? AND AwayTeam = ?)
+            ORDER BY Date DESC
+            LIMIT ?
+        """, [home_team, away_team, away_team, home_team, int(limit)])
 
-    # ──────────────────────────────────────────────────────────────
-    #  Tabella frissítés – pure SQL (sokkal gyorsabb mint a pandas loop)
-    # ──────────────────────────────────────────────────────────────
-    def update_league_standings(self, season='2025/2026', up_to_date=None):
+    # ── Tabella frissítés ─────────────────────────────────────────────
+    def update_league_standings(self, season: str = "2025/2026", up_to_date: str = None):
+        """
+        Újraszámolja és menti a bajnoki tabellát a megadott szezonra.
+        Ha `up_to_date` meg van adva, csak az addig lejátszott meccseket
+        veszi figyelembe (visszamenőleges szimulációhoz hasznos).
+
+        Lépések:
+          1. SQL CTE: hazai + vendégstatisztikák összesítése
+          2. Pandas: utolsó 5/10 meccs gólátlaga csapatonként
+          3. Eredmény mentése a league_standings táblába
+        """
         date_filter = f"AND Date <= '{up_to_date}'" if up_to_date else ""
 
+        # Pure SQL aggregálás – sokkal gyorsabb, mint soronként iterálni
         sql = f"""
         WITH season_matches AS (
             SELECT * FROM matches
@@ -210,32 +316,31 @@ class DataLayer:
         home_stats AS (
             SELECT
                 HomeTeam AS team,
-                COUNT(*)                                              AS played,
-                SUM(FTHG)                                             AS gf,
-                SUM(FTAG)                                             AS ga,
-                SUM(CASE WHEN FTR = 'H' THEN 3
-                         WHEN FTR = 'D' THEN 1 ELSE 0 END)           AS points,
-                SUM(CASE WHEN FTR = 'H' THEN 1 ELSE 0 END)           AS won,
-                SUM(CASE WHEN FTR = 'D' THEN 1 ELSE 0 END)           AS draw,
-                SUM(CASE WHEN FTR = 'A' THEN 1 ELSE 0 END)           AS lost
+                COUNT(*)                                                AS played,
+                SUM(FTHG)                                               AS gf,
+                SUM(FTAG)                                               AS ga,
+                SUM(CASE WHEN FTR='H' THEN 3 WHEN FTR='D' THEN 1 ELSE 0 END) AS points,
+                SUM(CASE WHEN FTR='H' THEN 1 ELSE 0 END)               AS won,
+                SUM(CASE WHEN FTR='D' THEN 1 ELSE 0 END)               AS draw,
+                SUM(CASE WHEN FTR='A' THEN 1 ELSE 0 END)               AS lost
             FROM season_matches
             GROUP BY HomeTeam
         ),
         away_stats AS (
             SELECT
                 AwayTeam AS team,
-                COUNT(*)                                              AS played,
-                SUM(FTAG)                                             AS gf,
-                SUM(FTHG)                                             AS ga,
-                SUM(CASE WHEN FTR = 'A' THEN 3
-                         WHEN FTR = 'D' THEN 1 ELSE 0 END)           AS points,
-                SUM(CASE WHEN FTR = 'A' THEN 1 ELSE 0 END)           AS won,
-                SUM(CASE WHEN FTR = 'D' THEN 1 ELSE 0 END)           AS draw,
-                SUM(CASE WHEN FTR = 'H' THEN 1 ELSE 0 END)           AS lost
+                COUNT(*)                                                AS played,
+                SUM(FTAG)                                               AS gf,
+                SUM(FTHG)                                               AS ga,
+                SUM(CASE WHEN FTR='A' THEN 3 WHEN FTR='D' THEN 1 ELSE 0 END) AS points,
+                SUM(CASE WHEN FTR='A' THEN 1 ELSE 0 END)               AS won,
+                SUM(CASE WHEN FTR='D' THEN 1 ELSE 0 END)               AS draw,
+                SUM(CASE WHEN FTR='H' THEN 1 ELSE 0 END)               AS lost
             FROM season_matches
             GROUP BY AwayTeam
         ),
         combined AS (
+            -- Hazai + vendégstatisztikák összesítése csapatonként
             SELECT team,
                 COALESCE(h.played, 0) + COALESCE(a.played, 0) AS played,
                 COALESCE(h.gf,     0) + COALESCE(a.gf,     0) AS gf,
@@ -249,14 +354,8 @@ class DataLayer:
             LEFT JOIN away_stats a USING (team)
         )
         SELECT
-            team                                               AS team_name,
-            played,
-            points,
-            won,
-            draw,
-            lost,
-            gf,
-            ga,
+            team                                                AS team_name,
+            played, points, won, draw, lost, gf, ga,
             CASE WHEN played > 0 THEN ROUND(gf * 1.0 / played, 2) ELSE 0 END AS avg_goals,
             0.0 AS avg_5,
             0.0 AS avg_10
@@ -270,32 +369,36 @@ class DataLayer:
             if result_df.empty:
                 return
 
-            # avg_5 és avg_10 kiszámítása (utolsó 5/10 mérkőzés gólátlaga)
-            # Ezt pandas-ban számítjuk ki, mert az ablakos lekérdezés csapatonként kell
+            # Az utolsó 5/10 meccs gólátlagát SQL-ablakfüggvény helyett
+            # pandással számítjuk, mert csapatonként eltérő sorrend kell.
             avg_data = {}
-            for team in result_df['team_name']:
+            for team in result_df["team_name"]:
                 safe = team.replace("'", "''")
                 df_t = self.con.execute(f"""
-                    SELECT HomeTeam, AwayTeam, FTHG, FTAG FROM season_matches
+                    SELECT HomeTeam, AwayTeam, FTHG, FTAG
+                    FROM (SELECT * FROM matches WHERE Season='{season}' {date_filter})
                     WHERE HomeTeam = '{safe}' OR AwayTeam = '{safe}'
                     ORDER BY Date DESC
-                """ .replace("season_matches",
-                    f"(SELECT * FROM matches WHERE Season='{season}' {date_filter})")
-                ).df()
+                """).df()
 
                 def team_gf(df, t):
+                    """Visszaadja az adott csapat által szerzett gólokat soronként."""
                     return df.apply(
-                        lambda r: r['FTHG'] if r['HomeTeam'] == t else r['FTAG'], axis=1
+                        lambda r: r["FTHG"] if r["HomeTeam"] == t else r["FTAG"], axis=1
                     )
 
                 gf_series = team_gf(df_t, team)
                 avg_data[team] = {
-                    'avg_5':  round(gf_series.head(5).mean(),  2) if len(df_t) >= 1 else 0.0,
-                    'avg_10': round(gf_series.head(10).mean(), 2) if len(df_t) >= 1 else 0.0,
+                    "avg_5":  round(gf_series.head(5).mean(),  2) if len(df_t) >= 1 else 0.0,
+                    "avg_10": round(gf_series.head(10).mean(), 2) if len(df_t) >= 1 else 0.0,
                 }
 
-            result_df['avg_5']  = result_df['team_name'].map(lambda t: avg_data.get(t, {}).get('avg_5',  0.0))
-            result_df['avg_10'] = result_df['team_name'].map(lambda t: avg_data.get(t, {}).get('avg_10', 0.0))
+            result_df["avg_5"]  = result_df["team_name"].map(
+                lambda t: avg_data.get(t, {}).get("avg_5",  0.0)
+            )
+            result_df["avg_10"] = result_df["team_name"].map(
+                lambda t: avg_data.get(t, {}).get("avg_10", 0.0)
+            )
 
             self.con.execute("DELETE FROM league_standings")
-            self.con.append('league_standings', result_df)
+            self.con.append("league_standings", result_df)

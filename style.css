@@ -631,7 +631,6 @@ header[data-testid="stHeader"] {
 .standings-bg {
     position: absolute;
     inset: 0;
-    background-image: url('https://img.freepik.com/premium-photo/football-stadium-night-lights-green-field-fog-purple-flare_485374-16350.jpg');
     background-size: cover;
     background-position: center;
     filter: blur(6px) brightness(0.25);

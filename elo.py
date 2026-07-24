@@ -19,7 +19,7 @@ class EloManager:
         self._built = True
 
         query = "SELECT HomeTeam, AwayTeam, FTR, Date FROM matches ORDER BY Date ASC"
-        df = self.db.con.execute(query).df()
+        df = self.db.execute_query(query)
 
         if df.empty:
             print("⚠️ EloManager: üres matches tábla, history nem épül fel.")

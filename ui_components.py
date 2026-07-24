@@ -75,36 +75,26 @@ def get_rank_info(level: int) -> tuple[str, str, str]:
     Visszaadja a szinthez tartozó rang nevét, egy emojit, és egy CSS színkódot.
     A rangok 10 szintenként váltanak.
     """
-    # Kiszámoljuk a "tier"-t (sávot). 
-    # Pl. level 4 // 10 = 0 (1. sáv)
-    # Pl. level 15 // 10 = 1 (2. sáv)
-    # Pl. level 32 // 10 = 3 (4. sáv)
     tier = level // 10
     
     ranks = {
-        0: ("Újonc", "🌱", "#2ecc71"),                  # Szint 0-9
-        1: ("Amatőr Tippelő", "🎟️", "#2ecc71"),         # Szint 10-19
-        2: ("Videóelemző", "📼", "#3498db"),            # Szint 20-29
-        3: ("xG Vadász", "🎯", "#9b59f5"),              # Szint 30-39
-        4: ("Adatbúvár", "📊", "#f1c40f"),              # Szint 40-49
-        5: ("Elemző Tanonc", "📈", "#e67e22"),          # Szint 50-59
-        6: ("Taktikai Elemző", "🧠", "#e74c3c"),         # Szint 60-69
-        7: ("Bukméker Rémülete", "💸", "#fd79a8"),      # Szint 70-79
-        8: ("Prediktív Látnok", "🤖", "#00cec9"),       # Szint 80-89
-        9: ("Predikciós Mester", "🔮", "linear-gradient(135deg, #f1c40f, #e67e22)"), # Szint 90-99
+        0: ("Újonc", "🌱", "#2ecc71"),
+        1: ("Amatőr Tippelő", "🎟️", "#2ecc71"),
+        2: ("Videóelemző", "📼", "#3498db"),
+        3: ("xG Vadász", "🎯", "#9b59f5"),
+        4: ("Adatbúvár", "📊", "#f1c40f"),
+        5: ("Elemző Tanonc", "📈", "#e67e22"),
+        6: ("Taktikai Elemző", "🧠", "#e74c3c"),
+        7: ("Bukméker Rémülete", "💸", "#fd79a8"),
+        8: ("Prediktív Látnok", "🤖", "#00cec9"),
+        9: ("Predikciós Mester", "🔮", "linear-gradient(135deg, #f1c40f, #e67e22)"),
     }
     
-    # Ha valaki eléri a 100-as szintet (tier 10 vagy afölött)
     if tier >= 10:
         return ("A Futball Istene", "👑", "linear-gradient(135deg, #ff9f43, #ff6b6b)")
     
     return ranks.get(tier, ("Fotelkommentátor", "🛋️", "#95a5a6"))
     
-    # Ha a szint 10 vagy afölötti, akkor megkapja a max rangot
-    if level >= 10:
-        return ("Látnok", "👁️", "linear-gradient(135deg, #f1c40f, #e67e22)")
-    
-    return ranks.get(level, ("Újonc", "🌱", "#2ecc71"))
 
 def inject_css(bg_path: str = "kepek/gyep.jpg"):
     bg = file_to_b64(bg_path)
@@ -142,11 +132,9 @@ def render_header(logo_path: str = "kepek/logo2.png"):
 def render_sidebar_profile(prof: dict):
     win_rate = int(prof["correct_tips"] / prof["total_tips"] * 100) if prof["total_tips"] > 0 else 0
     
-    # Dinamikus XP limit kiszámítása
     req_xp = 1000 + ((prof['user_level'] - 1) // 10) * 200
     xp_pct = min(100, int(prof["user_xp"] / req_xp * 100))
     
-    # Rang lekérése a jelenlegi szint alapján
     rank_name, rank_icon, rank_color = get_rank_info(prof['user_level'])
     
     st.markdown(f"""
@@ -173,14 +161,11 @@ def render_sidebar_profile(prof: dict):
     """, unsafe_allow_html=True)
     
 def render_profile_card(prof: dict):
-    # Dinamikus XP limit kiszámítása
     req_xp = 1000 + ((prof['user_level'] - 1) // 10) * 200
     xp_pct = min(100, int(prof["user_xp"] / req_xp * 100))
     
-    # Rang lekérése
     rank_name, rank_icon, rank_color = get_rank_info(prof['user_level'])
     
-    # Ha a szín nem gradiens, akkor solid hátteret adunk
     bg_style = f"background: {rank_color};" if "gradient" not in rank_color else f"background: {rank_color};"
     
     st.markdown(f"""
@@ -320,9 +305,13 @@ def render_fixtures_grouped(fixtures: list):
 
 def render_standings_table(df):
     table_html = df.to_html(index=False, border=0)
+    
+    stadium_b64 = file_to_b64("kepek/stadium.jpg")
+    bg_style = f"background-image: url('data:image/jpg;base64,{stadium_b64}');" if stadium_b64 else "background: #110c28;"
+
     st.markdown(f"""
     <div class="standings-wrap">
-        <div class="standings-bg"></div>
+        <div class="standings-bg" style="{bg_style}"></div>
         <div class="standings-overlay"></div>
         <div class="standings-content">
             <style>
@@ -383,6 +372,143 @@ def _prob_bar_html(home: str, away: str, hw: float, dw: float, aw: float) -> str
     </div>
     """
 
+
+# ══════════════════════════════════════════════════════════════
+#  MODELL KÁRTYÁK – SEGÉDFÜGGVÉNYEK
+# ══════════════════════════════════════════════════════════════
+
+def _mini_prob_bar(label: str, pct: float, color: str) -> str:
+    """Egyetlen valószínűség sor progress bar-ral."""
+    pct_safe = max(0.0, min(100.0, float(pct)))
+    return (
+        f'<div style="margin-bottom:7px;">'
+        f'<div style="display:flex;justify-content:space-between;align-items:center;'
+        f'font-size:11px;color:#9988bb;margin-bottom:3px;">'
+        f'<span>{label}</span>'
+        f'<span style="color:#fff;font-weight:700;">{pct_safe:.1f}%</span>'
+        f'</div>'
+        f'<div style="background:rgba(255,255,255,0.07);border-radius:4px;height:5px;">'
+        f'<div style="background:{color};border-radius:4px;height:5px;'
+        f'width:{pct_safe}%;transition:width 0.4s ease;"></div>'
+        f'</div>'
+        f'</div>'
+    )
+
+def _model_probs_content(hw: float, dw: float, aw: float,
+                          top_score: str = "", btts_yes: float = 0,
+                          ou_over: float = 0, show_extended: bool = True) -> str:
+    """
+    Kártyán belüli tartalom: prob bar-ok + kiterjesztett mezők (O/2.5 nélkül).
+    """
+    h_bar = _mini_prob_bar("🏠 Hazai", hw, "#e84393")
+    d_bar = _mini_prob_bar("🤝 Döntetlen", dw, "#f39c12")
+    a_bar = _mini_prob_bar("✈️ Vendég", aw, "#00b35a")
+
+    ext_html = ""
+    if show_extended and (top_score or btts_yes):
+        btts_str  = f"{btts_yes:.0f}%"
+        score_val = top_score if top_score else "–"
+        ext_html = (
+            '<div style="margin-top:10px;padding-top:10px;'
+            'border-top:1px solid rgba(255,255,255,0.07);">'
+            '<div style="display:flex;flex-wrap:wrap;gap:5px;justify-content:center;">'
+            # Pontos eredmény pill
+            '<div style="display:flex;flex-direction:column;align-items:center;'
+            'background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.10);'
+            'border-radius:8px;padding:5px 10px;min-width:52px;">'
+            '<span style="font-size:9px;color:#7766aa;letter-spacing:0.5px;'
+            'text-transform:uppercase;margin-bottom:2px;">Eredmény</span>'
+            '<span style="font-size:13px;font-weight:700;color:#fff;'
+            'font-family:\'Space Grotesk\',sans-serif;">' + score_val + '</span>'
+            '</div>'
+            # BTTS pill
+            '<div style="display:flex;flex-direction:column;align-items:center;'
+            'background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.10);'
+            'border-radius:8px;padding:5px 10px;min-width:52px;">'
+            '<span style="font-size:9px;color:#7766aa;letter-spacing:0.5px;'
+            'text-transform:uppercase;margin-bottom:2px;">BTTS</span>'
+            '<span style="font-size:13px;font-weight:700;color:#00cec9;'
+            'font-family:\'Space Grotesk\',sans-serif;">' + btts_str + '</span>'
+            '</div>'
+            '</div>'
+            '</div>'
+        )
+
+    return h_bar + d_bar + a_bar + ext_html
+
+
+def _render_model_card_unlocked(
+    model_name: str,
+    icon: str,
+    color: str,
+    badge_text: str,
+    hw: float, dw: float, aw: float,
+    top_score: str = "",
+    btts_yes: float = 0,
+    ou_over: float = 0,
+):
+    """Feloldott állapotú modell kártya – szép, ragyogó verzió."""
+    content = _model_probs_content(hw, dw, aw, top_score, btts_yes, ou_over)
+    card_top = (
+        f'<div style="background:linear-gradient(160deg,#1a1035 0%,#110c28 100%);'
+        f'border:1px solid {color}44;border-top:3px solid {color};border-radius:16px;'
+        f'padding:18px 16px 16px;height:100%;box-shadow:0 6px 24px {color}18;'
+        f'position:relative;overflow:hidden;">'
+        f'<div style="position:absolute;top:-40px;right:-40px;width:120px;height:120px;'
+        f'background:radial-gradient(circle,{color}28 0%,transparent 70%);pointer-events:none;"></div>'
+        f'<div style="text-align:center;margin-bottom:12px;position:relative;">'
+        f'<div style="font-size:26px;margin-bottom:5px;">{icon}</div>'
+        f'<div style="color:{color};font-size:9px;font-weight:800;letter-spacing:1.5px;'
+        f'text-transform:uppercase;margin-bottom:3px;">{badge_text}</div>'
+        f'<div style="font-family:\'Space Grotesk\',sans-serif;font-size:14px;'
+        f'font-weight:700;color:#fff;">{model_name}</div>'
+        f'</div>'
+        f'<div style="border-top:1px solid {color}22;padding-top:12px;">'
+    )
+    card_bot = '</div></div>'
+    st.markdown(card_top + content + card_bot, unsafe_allow_html=True)
+
+
+def _render_model_card_locked(
+    fid: str,
+    model_name: str,
+    icon: str,
+    color: str,
+    badge_text: str,
+    credit_cost: int,
+    unlock_key: str,
+    prof: dict,
+    save_profile_func,
+):
+    """Zárolt állapotú modell kártya – lock screen stílusban."""
+    card_html = (
+        f'<div style="background:rgba(14,10,32,0.65);border:1px dashed {color}44;'
+        f'border-radius:16px;padding:18px 16px 10px;height:100%;text-align:center;'
+        f'position:relative;overflow:hidden;">'
+        f'<div style="position:absolute;top:-30px;right:-30px;width:90px;height:90px;'
+        f'background:radial-gradient(circle,{color}14 0%,transparent 70%);"></div>'
+        f'<div style="font-size:28px;margin-bottom:6px;filter:grayscale(0.3);">🔒</div>'
+        f'<div style="color:{color};font-size:9px;font-weight:800;letter-spacing:1.5px;'
+        f'text-transform:uppercase;margin-bottom:3px;">{badge_text}</div>'
+        f'<div style="font-family:\'Space Grotesk\',sans-serif;font-size:14px;'
+        f'font-weight:700;color:#888;margin-bottom:4px;">{model_name}</div>'
+        f'<div style="font-size:12px;color:#554488;margin-bottom:14px;">'
+        f'{credit_cost} Kredit szükséges</div>'
+        f'</div>'
+    )
+    st.markdown(card_html, unsafe_allow_html=True)
+
+    btn_label = f"🔓 Feloldás – {credit_cost} kr"
+    if st.button(btn_label, key=f"btn_{model_name.replace(' ', '_')}_{fid}", use_container_width=True):
+        if prof.get("credits", 0) >= credit_cost:
+            prof["credits"] -= credit_cost
+            st.session_state[unlock_key] = True
+            save_profile_func(prof)
+            st.rerun()
+        else:
+            st.error(f"Nincs elég kredited! ({prof.get('credits', 0)}/{credit_cost})")
+
+
 def render_tipping_match_card(
     fx: dict,
     res: dict | None,
@@ -391,7 +517,9 @@ def render_tipping_match_card(
     form_key: str,
     choice_map: dict,
     btts_map: dict,
-    on_submit,          
+    on_submit,
+    prof: dict,
+    save_profile_func,
     predictor=None,
     algo: str = "Poisson (Matematikai)",
 ):
@@ -451,103 +579,282 @@ def render_tipping_match_card(
     """
     st.markdown(card_html, unsafe_allow_html=True)
 
-    if res:
-        hw, dw, aw = res.get('home_win_prob', 0), res.get('draw_prob', 0), res.get('away_win_prob', 0)
-        st.markdown(_prob_bar_html(home, away, hw, dw, aw), unsafe_allow_html=True)
+    fid = fx.get('id', f"{fx['date']}_{fx['home']}_{fx['away']}")
+
+    # ──────────────────────────────────────────────────────────
+    #  MODELL KÁRTYÁK – SZUPER FELHASZNÁLÓI FELÜLET
+    # ──────────────────────────────────────────────────────────
+    if not is_tipped and res:
+        st.markdown('<div class="section-title">🧠 Prediktív Modellek (Súgó)</div>', unsafe_allow_html=True)
+
+        # ── Kredit egyenleg ──
         st.markdown(
-            f'<div class="vs-computer-box" style="margin-bottom:12px;">'
-            f' 🤖 Modell ({algo}) tippje: <b>{comp_pick}</b> — üsd meg!</div>',
+            f"<div style='text-align:right;font-size:12px;color:#9988bb;margin-bottom:12px;'>"
+            f"Jelenlegi egyenleged: <b style='color:#00b894;'>{prof.get('credits', 0)} Kredit</b></div>",
             unsafe_allow_html=True
         )
-        ext = res.get('extended')
-        if ext:
-            with st.expander(" 📐 Kiterjesztett piacok: eredmény / BTTS / Over-Under", expanded=False):
-                render_extended_markets(res)
-            score_opts = [s["score"] for s in ext["top_scores"]] + ["Egyéb"]
-        else:
-            score_opts = ["Egyéb"]
-    else:
-        st.warning(f"⚠️ A {algo} modell nem tudott statisztikát generálni ehhez a meccshez, de a tippedet leadhatod!")
-        score_opts = ["Egyéb"]
+
+        # ── Belső segéd: predikció lekérése ──
+        def _get_pred(algo_name: str, fallback=None):
+            if predictor:
+                try:
+                    return predictor.get_prediction(
+                        home, away,
+                        algorithm=algo_name,
+                        prediction_date=fx['date'],
+                        mode="avg_goals"
+                    )
+                except Exception:
+                    pass
+            return fallback or res
+
+        # ── Közös adatkinyerés a kártyákhoz ──
+        def _extract(p: dict | None):
+            if not p:
+                return 0.0, 0.0, 0.0, "", 0.0, 0.0
+            hw  = p.get('home_win_prob', 0)
+            dw  = p.get('draw_prob', 0)
+            aw  = p.get('away_win_prob', 0)
+            ext = p.get('extended', {})
+            scores    = ext.get('top_scores', [])
+            top_score = scores[0]['score'] if scores else ""
+            btts_yes  = ext.get('btts', {}).get('yes', 0) if isinstance(ext.get('btts'), dict) else ext.get('btts_yes', 0)
+            ou_over   = ext.get('over_under', {}).get('over_25', 0)
+            return hw, dw, aw, top_score, float(btts_yes), float(ou_over)
+
+        # ── Session kulcsok ──
+        log_key = f"unlocked_log_{fid}"
+        xgb_key = f"unlocked_xgb_{fid}"
+        hyb_key = f"unlocked_hyb_{fid}"
+
+        # ── 4 oszlop ──
+        c1, c2, c3, c4 = st.columns(4, gap="small")
+
+        # 1. POISSON – mindig látható, ingyenes
+        with c1:
+            p_poi = _get_pred("Poisson (Matematikai)", res)
+            hw, dw, aw, top, btts, ou = _extract(p_poi)
+            _render_model_card_unlocked(
+                model_name="Poisson",
+                icon="📐",
+                color="#00b894",
+                badge_text="✓ Ingyenes",
+                hw=hw, dw=dw, aw=aw,
+                top_score=top, btts_yes=btts, ou_over=ou,
+            )
+
+        # 2. LOGISZTIKUS – 5 Kredit
+        with c2:
+            if st.session_state.get(log_key):
+                p_log = _get_pred("Logisztikus Regresszió")
+                hw, dw, aw, top, btts, ou = _extract(p_log)
+                _render_model_card_unlocked(
+                    model_name="Logisztikus",
+                    icon="📊",
+                    color="#74b9ff",
+                    badge_text="✓ Feloldva",
+                    hw=hw, dw=dw, aw=aw,
+                    top_score=top, btts_yes=btts, ou_over=ou,
+                )
+            else:
+                _render_model_card_locked(
+                    fid=fid,
+                    model_name="Logisztikus",
+                    icon="📊",
+                    color="#74b9ff",
+                    badge_text="5 Kredit",
+                    credit_cost=5,
+                    unlock_key=log_key,
+                    prof=prof,
+                    save_profile_func=save_profile_func,
+                )
+
+        # 3. XGBOOST – 10 Kredit
+        with c3:
+            if st.session_state.get(xgb_key):
+                p_xgb = _get_pred("XGBoost")
+                hw, dw, aw, top, btts, ou = _extract(p_xgb)
+                _render_model_card_unlocked(
+                    model_name="XGBoost",
+                    icon="🌲",
+                    color="#fdcb6e",
+                    badge_text="✓ Feloldva",
+                    hw=hw, dw=dw, aw=aw,
+                    top_score=top, btts_yes=btts, ou_over=ou,
+                )
+            else:
+                _render_model_card_locked(
+                    fid=fid,
+                    model_name="XGBoost",
+                    icon="🌲",
+                    color="#fdcb6e",
+                    badge_text="10 Kredit",
+                    credit_cost=10,
+                    unlock_key=xgb_key,
+                    prof=prof,
+                    save_profile_func=save_profile_func,
+                )
+
+        # 4. HIBRID AI – 15 Kredit
+        with c4:
+            if st.session_state.get(hyb_key):
+                p_hyb = _get_pred("Hibrid (Profi)")
+                hw, dw, aw, top, btts, ou = _extract(p_hyb)
+                _render_model_card_unlocked(
+                    model_name="Hibrid AI",
+                    icon="🤖",
+                    color="#a29bfe",
+                    badge_text="✓ Feloldva",
+                    hw=hw, dw=dw, aw=aw,
+                    top_score=top, btts_yes=btts, ou_over=ou,
+                )
+            else:
+                _render_model_card_locked(
+                    fid=fid,
+                    model_name="Hibrid AI",
+                    icon="🤖",
+                    color="#a29bfe",
+                    badge_text="15 Kredit",
+                    credit_cost=15,
+                    unlock_key=hyb_key,
+                    prof=prof,
+                    save_profile_func=save_profile_func,
+                )
+
+        st.markdown("<br>", unsafe_allow_html=True)
 
     if is_tipped:
-        st.success(" ✅ Erre a meccsre már leadtál tippet — a részleteket a Profil & Napló fülön látod.")
-        st.markdown("<br>", unsafe_allow_html=True)
+        st.markdown("""
+        <div style="
+            background: linear-gradient(160deg, rgba(46,204,113,0.08) 0%, rgba(39,174,96,0.04) 100%);
+            border: 1px solid rgba(46,204,113,0.35);
+            border-left: 4px solid #2ecc71;
+            border-radius: 16px;
+            padding: 18px 22px;
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            margin-bottom: 16px;
+        ">
+            <div style="font-size:28px;">✅</div>
+            <div>
+                <div style="font-family:'Space Grotesk',sans-serif;font-size:15px;font-weight:700;color:#2ecc71;margin-bottom:2px;">
+                    Tipp rögzítve!
+                </div>
+                <div style="font-size:12px;color:#7dcea0;">
+                    Erre a meccsre már leadtál tippet. A részleteket a <b>Profil & Napló</b> fülön találod.
+                </div>
+            </div>
+        </div>
+        """, unsafe_allow_html=True)
         return
 
-    # Kártya stílust a [data-testid="stForm"] konténerre húzzuk CSS-sel.
-    st.markdown(
-        '<style>'
-        '[data-testid="stForm"] {'
-        '  background: linear-gradient(160deg, #1c1240 0%, #110c28 100%) !important;'
-        '  border: 1px solid rgba(108,63,197,0.4) !important;'
-        '  border-radius: 18px !important;'
-        '  padding: 22px 24px 18px !important;'
-        '  box-shadow: 0 6px 28px rgba(0,0,0,0.45) !important;'
-        '}'
-        '</style>',
-        unsafe_allow_html=True
-    )
+    # ── Fogadási kártya – prémium dizájn ──
+    home_short = home[:14] + "…" if len(home) > 14 else home
+    away_short = away[:14] + "…" if len(away) > 14 else away
 
-    st.markdown(
-        '<div style="display:flex;align-items:center;gap:10px;margin-bottom:6px;">'
-        '<div style="width:3px;height:20px;background:linear-gradient(180deg,#6c3fc5,#9b59f5);'
-        'border-radius:2px;flex-shrink:0;"></div>'
-        '<span style="font-family:\'Space Grotesk\',sans-serif;font-size:15px;font-weight:700;'
-        'color:#c8b8ff;">🎯 Add le a tippedet</span>'
-        '</div>',
-        unsafe_allow_html=True
-    )
+    # Stadion háttérkép betöltése a formhoz
+    stadium_b64 = file_to_b64("kepek/stadium.jpg")
+    form_bg = f"linear-gradient(135deg, rgba(14,10,32,0.85), rgba(8,6,18,0.95)), url('data:image/jpg;base64,{stadium_b64}') center/cover" if stadium_b64 else "linear-gradient(160deg, #16102e 0%, #0e0922 100%)"
+
+    st.markdown(f"""
+    <style>
+    /* Fogadási form konténer */
+    [data-testid="stForm"] {{
+        background: {form_bg} !important;
+        border: 1px solid rgba(108,63,197,0.45) !important;
+        border-radius: 20px !important;
+        padding: 0 !important;
+        box-shadow: 0 8px 40px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.04) !important;
+        overflow: hidden !important;
+    }}
+    /* Form gomb */
+    [data-testid="stForm"] [data-testid="stFormSubmitButton"] > button {{
+        background: linear-gradient(135deg, #6c3fc5 0%, #9b59f5 60%, #b07cff 100%) !important;
+        border: none !important;
+        border-radius: 12px !important;
+        font-size: 16px !important;
+        font-weight: 800 !important;
+        letter-spacing: 0.5px !important;
+        padding: 14px 0 !important;
+        box-shadow: 0 4px 20px rgba(108,63,197,0.5) !important;
+        transition: all 0.2s ease !important;
+    }}
+    [data-testid="stForm"] [data-testid="stFormSubmitButton"] > button:hover {{
+        transform: translateY(-2px) !important;
+        box-shadow: 0 8px 30px rgba(108,63,197,0.7) !important;
+    }}
+    /* Number input */
+    [data-testid="stForm"] input[type="number"] {{
+        background: rgba(255,255,255,0.08) !important;
+        border: 1px solid rgba(108,63,197,0.4) !important;
+        border-radius: 10px !important;
+        color: #fff !important;
+        font-family: 'Space Grotesk', sans-serif !important;
+        font-size: 22px !important;
+        font-weight: 700 !important;
+        text-align: center !important;
+    }}
+    </style>
+    """, unsafe_allow_html=True)
 
     with st.form(form_key, border=False):
-        col_outcome, col_score, col_btts = st.columns([3, 2, 2], gap="large")
+        # Belső padding konténer
+        st.markdown('<div style="padding: 24px 24px 12px;">', unsafe_allow_html=True)
 
-        with col_outcome:
-            st.markdown(
-                '<p style="font-size:10px;color:#7766aa;text-transform:uppercase;'
-                'letter-spacing:1.5px;font-weight:700;margin-bottom:2px;">Kimenetel</p>',
-                unsafe_allow_html=True)
-            uout = st.radio(
-                "Kimenetel", list(choice_map.keys()),
-                label_visibility="collapsed", key=f"out_{form_key}"
-            )
+        # Középre igazított cím
+        st.markdown(
+            '<div style="display:flex;align-items:center;justify-content:center;gap:8px;margin-bottom:20px;">'
+            '<div style="width:4px;height:18px;background:linear-gradient(180deg,#00cec9,#6c3fc5);border-radius:2px;"></div>'
+            '<span style="font-size:14px;color:#c8b8ff;text-transform:uppercase;letter-spacing:1.5px;font-weight:800;">Mi lesz a pontos végeredmény?</span>'
+            '</div>',
+            unsafe_allow_html=True)
+        
+        # Kitöltő oszlopok a széleken, hogy a form középre kerüljön
+        col_pad1, col_score, col_pad2 = st.columns([1, 1.5, 1])
 
         with col_score:
-            st.markdown(
-                '<p style="font-size:10px;color:#7766aa;text-transform:uppercase;'
-                'letter-spacing:1.5px;font-weight:700;margin-bottom:2px;">Végeredmény</p>',
-                unsafe_allow_html=True)
-            s1, s_sep, s2 = st.columns([5, 1, 5])
+            s1, s_sep, s2 = st.columns([4, 1, 4])
             with s1:
+                st.markdown(f'<div style="font-size:13px;color:#9988bb;text-align:center;margin-bottom:8px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{home_short}</div>', unsafe_allow_html=True)
                 home_goals = st.number_input(
-                    home, min_value=0, max_value=20, value=1, step=1,
-                    key=f"hg_{form_key}", label_visibility="visible"
+                    "Hazai", min_value=0, max_value=20, value=1, step=1,
+                    key=f"hg_{form_key}", label_visibility="collapsed"
                 )
             with s_sep:
-                st.markdown(
-                    "<div style='text-align:center;padding-top:30px;"
-                    "font-size:20px;color:#554488;font-weight:700;'>–</div>",
-                    unsafe_allow_html=True)
+                st.markdown('<div style="text-align:center;color:#6c3fc5;font-size:26px;font-weight:800;margin-top:22px;">:</div>', unsafe_allow_html=True)
             with s2:
+                st.markdown(f'<div style="font-size:13px;color:#9988bb;text-align:center;margin-bottom:8px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{away_short}</div>', unsafe_allow_html=True)
                 away_goals = st.number_input(
-                    away, min_value=0, max_value=20, value=0, step=1,
-                    key=f"ag_{form_key}", label_visibility="visible"
+                    "Vendég", min_value=0, max_value=20, value=0, step=1,
+                    key=f"ag_{form_key}", label_visibility="collapsed"
                 )
 
-        with col_btts:
-            st.markdown(
-                '<p style="font-size:10px;color:#7766aa;text-transform:uppercase;'
-                'letter-spacing:1.5px;font-weight:700;margin-bottom:2px;">BTTS</p>',
-                unsafe_allow_html=True)
-            btip = st.radio(
-                "BTTS", list(btts_map.keys()),
-                label_visibility="collapsed", key=f"btts_{form_key}"
-            )
+        st.markdown('</div>', unsafe_allow_html=True)
 
-        st.markdown("<div style='height:6px'></div>", unsafe_allow_html=True)
-        submitted = st.form_submit_button("✅  Tipp rögzítése", use_container_width=True)
+        # Submit gomb szekció
+        st.markdown('<div style="padding:0 24px 24px;margin-top:16px;">', unsafe_allow_html=True)
+        submitted = st.form_submit_button("🎯  Tipp rögzítése", use_container_width=True)
+        st.markdown('</div>', unsafe_allow_html=True)
+
         if submitted:
-            score_str = f"{int(home_goals)}-{int(away_goals)}"
-            on_submit(choice_map[uout], score_str, btts_map[btip])
+            hg = int(home_goals)
+            ag = int(away_goals)
+            score_str = f"{hg}-{ag}"
             
-    st.markdown("<br>", unsafe_allow_html=True)
+            # 1. Automatikus kimenetel meghatározása a gólokból
+            if hg > ag:
+                auto_outcome = "Hazai győzelem"
+            elif ag > hg:
+                auto_outcome = "Vendég győzelem"
+            else:
+                auto_outcome = "Döntetlen"
+                
+            # 2. Automatikus BTTS meghatározása a gólokból
+            if hg > 0 and ag > 0:
+                auto_btts = "Igen"
+            else:
+                auto_btts = "Nem"
+                
+            # Adatok átadása a feldolgozó függvénynek
+            on_submit(auto_outcome, score_str, auto_btts)

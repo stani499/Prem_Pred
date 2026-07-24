@@ -215,9 +215,15 @@ class XGBoostModel:
         return pts
 
     def get_previous_season_average(self, team):
+        # FIX: körkörös import elkerülése – a szezonszámítást lokálisan végezzük
+        import datetime as _dt
+        now = _dt.datetime.now()
+        current_season = f"{now.year}/{now.year + 1}" if now.month >= 7 else f"{now.year - 1}/{now.year}"
+        parts = current_season.split('/')
+        prev_season = f"{int(parts[0])-1}/{int(parts[1])-1}"
         query = f"""
             SELECT AVG(FTHG) as gf, AVG(FTAG) as ga FROM matches
-            WHERE HomeTeam = '{team.replace("'", "''")}' AND Season = '2025/2026'
+            WHERE HomeTeam = '{team.replace("'", "''")}' AND Season = '{prev_season}'
         """
         df = self.db.execute_query(query)
         gf = float(df.iloc[0]['gf']) if not df.empty and pd.notnull(df.iloc[0]['gf']) else 1.2
@@ -337,7 +343,7 @@ class XGBoostModel:
     #  Tanítóhalmaz előkészítése
     # ──────────────────────────────────────────────────────────────
     def prepare_dataset(self):
-        df_matches = self.db.con.execute("SELECT * FROM matches ORDER BY Date ASC").df()
+        df_matches = self.db.execute_query("SELECT * FROM matches ORDER BY Date ASC")
         # FIX: guard-dal védett, többszöri hívás esetén is csak egyszer fut
         self.elo_mgr.build_history()
 
@@ -360,11 +366,12 @@ class XGBoostModel:
             except Exception as e:
                 failed += 1
                 import traceback
-                print(f"❌ {h_team} vs {a_team} ({date}): {e}")
-                print(traceback.format_exc())
-                if failed >= 3:
-                    print("🛑 3 hiba után leállítjuk a logolást.")
-                    return np.array([]), np.array([])
+                # FIX: nem állítjuk le a tanítást 3 hiba után; csak az első 5-öt logoljuk
+                if failed <= 5:
+                    print(f"❌ {h_team} vs {a_team} ({date}): {e}")
+                    print(traceback.format_exc())
+                elif failed == 6:
+                    print("⚠️ További hibák előfordulnak, de a tanítás folytatódik...")
 
         print(f"✅ Feldolgozva: {total} meccs — Sikeres: {len(features)}, Kihagyott: {failed}")
         return np.array(features), np.array(targets)

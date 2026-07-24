@@ -1,7 +1,7 @@
 """
 app.py  –  Premier League Predikciós Rendszer
 """
-import os, json, datetime
+import os, json, datetime, hashlib
 import pandas as pd
 import plotly.express as px
 import streamlit as st
@@ -9,6 +9,8 @@ import streamlit as st
 from database import DataLayer
 from predictor import PredictionEngine
 import update_espn
+from competition import render_competition_tab, calculate_points
+
 from view.ui_components import (
     inject_css, file_to_b64, logo_b64, logo_img_tag,
     render_header, render_sidebar_profile, render_profile_card,
@@ -45,8 +47,8 @@ predictor = get_predictor()
 
 # ════════════════════════════════════════════════════════════
 #  FIXTURES – CSAK JSON FÁJLBÓL
-#  FIX: a team_mapping tuple-ként érkezik, hogy a st.cache_data
-#       hashelhesse, és ne függjön a db cache-rétegétől.
+#  A team_mapping tuple-ként érkezik, mert a st.cache_data csak
+#  hashelhetõ típusokat fogad el. Dict-ből tuple(items()) → újra dict.
 # ════════════════════════════════════════════════════════════
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_fixtures(team_mapping_items: tuple) -> tuple[list, str]:
@@ -107,7 +109,8 @@ def get_fixtures() -> tuple[list, str]:
 
 def _db_has_data() -> bool:
     try:
-        return db.con.execute("SELECT COUNT(*) FROM matches").fetchone()[0] > 0
+        df = db.execute_query("SELECT COUNT(*) AS cnt FROM matches")
+        return int(df.iloc[0]['cnt']) > 0
     except Exception:
         return False
 
@@ -121,21 +124,111 @@ def _safe_predict(home, away, algorithm, date):
 # ════════════════════════════════════════════════════════════
 #  PROFIL
 # ════════════════════════════════════════════════════════════
+_DEFAULT_PROFILE = {
+    "username": "PL_Analyst", "user_level": 1, "user_xp": 0,
+    "correct_tips": 0, "total_tips": 0, "max_streak": 0,
+    "current_streak": 0, "beat_computer": 0, "credits": 0, "history": []
+}
+_PROFILE_USERNAME = "PL_Analyst"  # egyfelhasználós app, fix kulcs
+
+def _ensure_profile_table():
+    """Biztosítja, hogy a user_profile tábla tartalmaz history JSON oszlopot is."""
+    try:
+        cols = db.execute_query("DESCRIBE user_profile")["column_name"].tolist()
+        if "history_json" not in cols:
+            with db.lock:
+                db.con.execute("ALTER TABLE user_profile ADD COLUMN IF NOT EXISTS history_json TEXT DEFAULT '[]'")
+                db.con.execute("ALTER TABLE user_profile ADD COLUMN IF NOT EXISTS max_streak INTEGER DEFAULT 0")
+                db.con.execute("ALTER TABLE user_profile ADD COLUMN IF NOT EXISTS current_streak INTEGER DEFAULT 0")
+                db.con.execute("ALTER TABLE user_profile ADD COLUMN IF NOT EXISTS beat_computer INTEGER DEFAULT 0")
+                db.con.execute("ALTER TABLE user_profile ADD COLUMN IF NOT EXISTS user_level INTEGER DEFAULT 1")
+                db.con.execute("ALTER TABLE user_profile ADD COLUMN IF NOT EXISTS user_xp INTEGER DEFAULT 0")
+        # Credits oszlop migrációja (régebbi DB-knél)
+        if "credits" not in cols:
+            with db.lock:
+                db.con.execute("ALTER TABLE user_profile ADD COLUMN IF NOT EXISTS credits INTEGER DEFAULT 0")
+    except Exception:
+        pass
+
 def load_profile() -> dict:
+    try:
+        _ensure_profile_table()
+        safe = _PROFILE_USERNAME.replace("'", "''")
+        df = db.execute_query(f"SELECT * FROM user_profile WHERE username = '{safe}' LIMIT 1")
+        if not df.empty:
+            row = df.iloc[0].to_dict()
+            p = dict(_DEFAULT_PROFILE)
+            p.update({
+                "username":       row.get("username",       _DEFAULT_PROFILE["username"]),
+                "user_level":     int(row.get("user_level",     1)),
+                "user_xp":        int(row.get("xp",              0)),
+                "correct_tips":   int(row.get("correct_tips",    0)),
+                "total_tips":     int(row.get("total_tips",      0)),
+                "max_streak":     int(row.get("max_streak",      0)),
+                "current_streak": int(row.get("current_streak",  0)),
+                "beat_computer":  int(row.get("beat_computer",   0)),
+                "credits":        int(row.get("credits",          0)),
+                "history":        json.loads(row.get("history_json") or "[]"),
+            })
+            return p
+    except Exception as e:
+        print(f"⚠️ load_profile (DB) hiba: {e}")
+
+    # Fallback: ha az adatbázis még nem tartalmaz profilt, a régi JSON-fájlból töltjük be
+    # és automatikusan migráljuk az adatbázisba (egyszer fut le, aztán törölhető)
     if os.path.exists(PROFILE_FILE):
         try:
             with open(PROFILE_FILE, encoding='utf-8') as f:
                 p = json.load(f)
                 p.setdefault("beat_computer", 0)
+                save_profile(p)   # migrálás DB-be
                 return p
         except Exception:
             pass
-    return {"username": "PL_Analyst", "user_level": 1, "user_xp": 0, "correct_tips": 0,
-            "total_tips": 0, "max_streak": 0, "current_streak": 0, "beat_computer": 0, "history": []}
+    return dict(_DEFAULT_PROFILE)
 
 def save_profile(p: dict):
-    with open(PROFILE_FILE, 'w', encoding='utf-8') as f:
-        json.dump(p, f, indent=4, ensure_ascii=False)
+    try:
+        _ensure_profile_table()
+        safe = _PROFILE_USERNAME.replace("'", "''")
+        history_json = json.dumps(p.get("history", []), ensure_ascii=False)
+        with db.lock:
+            existing = db.con.execute(
+                f"SELECT COUNT(*) FROM user_profile WHERE username = '{safe}'"
+            ).fetchone()[0]
+            if existing:
+                db.con.execute(f"""
+                    UPDATE user_profile SET
+                        user_level     = {int(p.get('user_level', 1))},
+                        xp             = {int(p.get('user_xp', 0))},
+                        correct_tips   = {int(p.get('correct_tips', 0))},
+                        total_tips     = {int(p.get('total_tips', 0))},
+                        max_streak     = {int(p.get('max_streak', 0))},
+                        current_streak = {int(p.get('current_streak', 0))},
+                        beat_computer  = {int(p.get('beat_computer', 0))},
+                        credits        = {int(p.get('credits', 0))},
+                        history_json   = '{history_json.replace("'", "''")}'
+                    WHERE username = '{safe}'
+                """)
+            else:
+                db.con.execute(f"""
+                    INSERT INTO user_profile
+                        (username, user_level, xp, correct_tips, total_tips,
+                         max_streak, current_streak, beat_computer, credits, history_json)
+                    VALUES ('{safe}', {int(p.get('user_level', 1))}, {int(p.get('user_xp', 0))},
+                            {int(p.get('correct_tips', 0))}, {int(p.get('total_tips', 0))},
+                            {int(p.get('max_streak', 0))}, {int(p.get('current_streak', 0))},
+                            {int(p.get('beat_computer', 0))}, {int(p.get('credits', 0))},
+                            '{history_json.replace("'", "''")}')
+                """)
+    except Exception as e:
+        print(f"⚠️ save_profile (DB) hiba: {e}")
+        # Végső mentési fallback: ha az adatbázis-írás is sikertelen, JSON-ba mentünk
+        try:
+            with open(PROFILE_FILE, 'w', encoding='utf-8') as f:
+                json.dump(p, f, indent=4, ensure_ascii=False)
+        except Exception:
+            pass
 
 def get_req_xp(level: int) -> int:
     return 1000 + ((level - 1) // 10) * 200
@@ -180,9 +273,9 @@ with st.sidebar:
     st.divider()
 
     try:
-        row = db.con.execute("SELECT MIN(Date), MAX(Date) FROM matches").fetchone()
-        min_date     = pd.to_datetime(row[0]).date() if row and row[0] else datetime.date(2020, 9, 1)
-        default_date = pd.to_datetime(row[1]).date() if row and row[1] else datetime.date.today()
+        _df_dates = db.execute_query("SELECT MIN(Date) AS mn, MAX(Date) AS mx FROM matches")
+        min_date     = pd.to_datetime(_df_dates.iloc[0]['mn']).date() if not _df_dates.empty and _df_dates.iloc[0]['mn'] else datetime.date(2020, 9, 1)
+        default_date = pd.to_datetime(_df_dates.iloc[0]['mx']).date() if not _df_dates.empty and _df_dates.iloc[0]['mx'] else datetime.date.today()
     except Exception:
         min_date = datetime.date(2020, 9, 1)
         default_date = datetime.date.today()
@@ -193,6 +286,8 @@ with st.sidebar:
         if "admin_msg" in st.session_state:
             kind, msg = st.session_state.pop("admin_msg")
             getattr(st, kind)(msg)
+       
+        # FIGYELEM: éles környezetben cseréld le a jelszót erősebb megoldásra!
         if pw == "admin123":
             st.success("Admin belépés sikeres!")
             sel = st.date_input("Záró dátum:", value=default_date,
@@ -218,17 +313,149 @@ with st.sidebar:
                         st.session_state.admin_msg = ("error", f"❌ {e}")
                 st.rerun()
 
-            if st.button("🗑️ Profil visszaállítása"):
+            if st.button("🔥 Teljes Nullázás (Minden törlése)"):
+                # 1. Törlés a régi JSON fájlból
                 if os.path.exists(PROFILE_FILE):
-                    os.remove(PROFILE_FILE)
+                    try:
+                        os.remove(PROFILE_FILE)
+                    except:
+                        pass
+                
+                # 2. Törlés az adatbázisból (ez hiányzott eddig!)
+                try:
+                    with db.lock:
+                        safe = _PROFILE_USERNAME.replace("'", "''")
+                        db.con.execute(f"DELETE FROM user_profile WHERE username = '{safe}'")
+                except Exception as e:
+                    print(f"Hiba az adatbázis nullázásakor: {e}")
+                
+                # 3. A modell feloldások (session state) törlése, hogy újra zárolva legyenek
+                keys_to_delete = [k for k in st.session_state.keys() if k.startswith("unlocked_")]
+                for k in keys_to_delete:
+                    del st.session_state[k]
+                
+                # 4. Profil alaphelyzetbe állítása
                 st.session_state.profile = load_profile()
-                st.session_state.admin_msg = ("success", "Profil törölve!")
+                st.session_state.admin_msg = ("success", "💥 Profil, kreditek, statisztikák és napló teljesen nullázva!")
                 st.rerun()
 
             if st.button("🚀 +10 Szint (Teszteléshez)"):
                 st.session_state.profile["user_level"] += 10
                 save_profile(st.session_state.profile)
                 st.session_state.admin_msg = ("success", "10 szint hozzáadva a profilhoz!")
+                st.rerun()
+                
+            if st.button("💰 +50 Kredit (Teszteléshez)"):
+                # Ha még nem lenne 'credits' kulcs, létrehozza 0-val, majd ad hozzá 50-et
+                st.session_state.profile["credits"] = st.session_state.profile.get("credits", 0) + 50
+                save_profile(st.session_state.profile)
+                st.session_state.admin_msg = ("success", "50 Kredit hozzáadva a profilhoz!")
+                st.rerun()
+            
+            if st.button("🎲 Tab 1 Tesztadatok Generálása"):
+                from competition import calculate_points
+                # Nyers tesztadatok (status/xp/credits nélkül – ezeket alább számítjuk)
+                _raw_tests = [
+                    {
+                        "date": "2026-08-15", "match": "Arsenal vs Chelsea", "algorithm": "Hibrid (Profi)",
+                        "user_tip": "Hazai győzelem", "score_tip": "2-1", "computer_tip": "Döntetlen", "computer_score_tip": "1-1",
+                        "btts_tip": "Igen", "real_result": "Hazai győzelem", "real_score": "2-1", "real_btts": "Igen",
+                        "fixture_id": "test_1", "user_points": 5, "computer_points": 0,
+                        "user_btts_correct": True, "ai_btts_correct": True,
+                    },
+                    {
+                        "date": "2026-08-16", "match": "Man City vs Liverpool", "algorithm": "XGBoost",
+                        "user_tip": "Döntetlen", "score_tip": "2-2", "computer_tip": "Hazai győzelem", "computer_score_tip": "2-1",
+                        "btts_tip": "Igen", "real_result": "Hazai győzelem", "real_score": "3-1", "real_btts": "Igen",
+                        "fixture_id": "test_2", "user_points": 0, "computer_points": 3,
+                        "user_btts_correct": True, "ai_btts_correct": True,
+                    },
+                    {
+                        "date": "2026-08-22", "match": "Aston Villa vs Newcastle", "algorithm": "Logisztikus Regresszió",
+                        "user_tip": "Hazai győzelem", "score_tip": "1-0", "computer_tip": "Hazai győzelem", "computer_score_tip": "2-0",
+                        "btts_tip": "Nem", "real_result": "Hazai győzelem", "real_score": "2-0", "real_btts": "Nem",
+                        "fixture_id": "test_3", "user_points": 4, "computer_points": 5,
+                        "user_btts_correct": True, "ai_btts_correct": True,
+                    },
+                    {
+                        "date": "2026-08-23", "match": "Tottenham vs Everton", "algorithm": "Hibrid (Profi)",
+                        "user_tip": "Hazai győzelem", "score_tip": "3-0", "computer_tip": "Vendég győzelem", "computer_score_tip": "1-2",
+                        "btts_tip": "Nem", "real_result": "Hazai győzelem", "real_score": "3-0", "real_btts": "Igen",
+                        "fixture_id": "test_4", "user_points": 5, "computer_points": 0,
+                        "user_btts_correct": True, "ai_btts_correct": False,
+                    },
+                ]
+
+                _p = st.session_state.profile
+                total_xp_gained = 0
+                total_credits_gained = 0
+
+                test_history = []
+                for h in _raw_tests:
+                    u_res = calculate_points(
+                        tip_outcome=h["user_tip"], real_outcome=h["real_result"],
+                        tip_score=h["score_tip"],  real_score=h["real_score"],
+                        tip_btts=h["btts_tip"],    real_btts=h["real_btts"],
+                    )
+                    user_pts = u_res["points"]
+                    is_correct = u_res["outcome_correct"]
+
+                    # XP számítás
+                    xp_earned = 50 + (user_pts * 40)
+                    total_xp_gained += xp_earned
+
+                    # Kredit számítás
+                    cr = 0
+                    if is_correct:
+                        cr += 1
+                    if u_res.get("gk_bonus"):
+                        cr += 1
+                    if u_res.get("exact_score"):
+                        cr += 3
+                    total_credits_gained += cr
+
+                    # Statisztikák
+                    if is_correct:
+                        _p["correct_tips"] = _p.get("correct_tips", 0) + 1
+                        _p["current_streak"] = _p.get("current_streak", 0) + 1
+                        _p["max_streak"] = max(_p.get("max_streak", 0), _p["current_streak"])
+                        if user_pts > h["computer_points"]:
+                            _p["beat_computer"] = _p.get("beat_computer", 0) + 1
+                    else:
+                        _p["current_streak"] = 0
+
+                    # Státusz szöveg
+                    extras = []
+                    if u_res.get("exact_score"):
+                        extras.append("🎯 Pontos végeredmény!")
+                    elif u_res.get("gk_bonus"):
+                        extras.append("📐 GK bónusz!")
+                    if u_res.get("btts_correct"):
+                        extras.append("🤝 BTTS eltalálva!")
+                    extra_str = " · ".join(extras)
+                    if user_pts > 0:
+                        status = f"✅ Befejezett (+{user_pts} Pont)" + (f" · {extra_str}" if extra_str else "")
+                    else:
+                        status = "❌ Befejezett (0 Pont)"
+
+                    test_history.append({
+                        **h,
+                        "status": status,
+                        "xp": f"+{xp_earned} XP",
+                        "credits_earned": cr,
+                    })
+
+                # Profil frissítése
+                _p["history"] = test_history + _p.get("history", [])
+                _p["total_tips"] = _p.get("total_tips", 0) + len(test_history)
+                add_xp(_p, total_xp_gained)
+                _p["credits"] = _p.get("credits", 0) + total_credits_gained
+
+                save_profile(_p)
+                st.session_state.admin_msg = (
+                    "success",
+                    f"✅ 4 teszt mérkőzés hozzáadva! +{total_xp_gained} XP · +{total_credits_gained} Kredit"
+                )
                 st.rerun()
             
             if st.sidebar.button("Adatbázis frissítése (ESPN)"):
@@ -243,85 +470,30 @@ with st.sidebar:
         elif pw:
             st.error("Hibás jelszó!")
 
-try:
-    db.update_league_standings(up_to_date=formatted_date)
-except Exception:
-    pass
 
 # ════════════════════════════════════════════════════════════
 #  HEADER + FÜLEK
 # ════════════════════════════════════════════════════════════
 render_header()
 tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
-    "🔮 Fejlesztési felület",
+    "⚔️ Verseny",
     "🎯 Tippjáték",
     "📊 Eredmények",
     "📅 Meccsek",
     "📋 Tabella",       
-    "👤 Profil & Napló", 
+    "👤 Profil & Napló",
 ])
 
 # ════════════════════════════════════════════════════════════
-#  TAB 1 – SZABAD ELEMZÉS
+#  TAB 1 – VERSENY (Ember vs. Gép)
 # ════════════════════════════════════════════════════════════
 with tab1:
-    st.markdown('<p style="font-family:Space Grotesk,sans-serif;font-size:20px;font-weight:700;'
-                'color:#fff;margin-bottom:2px;">🏟️ Mérkőzés elemzés</p>', unsafe_allow_html=True)
-    st.markdown('<p style="color:#7766aa;font-size:13px;margin-bottom:16px;">'
-                'Szabad csapat- és dátumválasztás a modell teszteléséhez.</p>',
-                unsafe_allow_html=True)
-    try:
-        teams = sorted(db.con.execute("SELECT team_name FROM league_standings").df()["team_name"].tolist())
-    except Exception:
-        teams = []
-
-    if not teams:
-        st.warning("⚠️ Az adatbázis üres — frissítés folyamatban, töltsd újra az oldalt.")
-    else:
-        c1, c2 = st.columns(2, gap="medium")
-        with c1:
-            st.markdown('<p style="color:#9988bb;font-size:12px;font-weight:600;letter-spacing:1px;'
-                        'text-transform:uppercase;margin-bottom:4px;">🏠 Hazai csapat</p>', unsafe_allow_html=True)
-            home_t = st.selectbox("Hazai", teams, index=0, label_visibility="collapsed", key="t1_home")
-            b = logo_b64(home_t)
-            if b:
-                st.markdown(f'<div style="display:flex;align-items:center;gap:10px;margin-top:8px;">'
-                            f'<img src="data:image/png;base64,{b}" style="width:48px;height:48px;object-fit:contain;">'
-                            f'<span style="color:#fff;font-weight:600;">{home_t}</span></div>', unsafe_allow_html=True)
-        with c2:
-            st.markdown('<p style="color:#9988bb;font-size:12px;font-weight:600;letter-spacing:1px;'
-                        'text-transform:uppercase;margin-bottom:4px;">✈️ Vendég csapat</p>', unsafe_allow_html=True)
-            away_t = st.selectbox("Vendég", [t for t in teams if t != home_t], index=0,
-                                  label_visibility="collapsed", key="t1_away")
-            b = logo_b64(away_t)
-            if b:
-                st.markdown(f'<div style="display:flex;align-items:center;gap:10px;margin-top:8px;">'
-                            f'<img src="data:image/png;base64,{b}" style="width:48px;height:48px;object-fit:contain;">'
-                            f'<span style="color:#fff;font-weight:600;">{away_t}</span></div>', unsafe_allow_html=True)
-
-        st.markdown("<br>", unsafe_allow_html=True)
-        if st.button("🔮 Esélyek kiszámítása", key="t1_calc"):
-            st.session_state.t1_pred = {"home": home_t, "away": away_t, "algo": algo, "date": formatted_date}
-
-        if "t1_pred" in st.session_state:
-            lp = st.session_state.t1_pred
-            res = _safe_predict(lp["home"], lp["away"], algorithm=lp["algo"], date=lp["date"])
-            if res:
-                st.markdown("<br>", unsafe_allow_html=True)
-                render_match_card(lp)
-                m1, m2, m3 = st.columns(3)
-                with m1: st.metric("🏠 Hazai győzelem",  f"{res['home_win_prob']:.1f}%")
-                with m2: st.metric("🤝 Döntetlen",        f"{res['draw_prob']:.1f}%")
-                with m3: st.metric("✈️ Vendég győzelem",  f"{res['away_win_prob']:.1f}%")
-                st.markdown(f'<div class="vs-computer-box">🤖 Modell tippje: <b>{computer_pick(res)}</b></div>',
-                            unsafe_allow_html=True)
-                st.markdown("<br>", unsafe_allow_html=True)
-                render_extended_markets(res)
+    render_competition_tab(prof)
 
 # ════════════════════════════════════════════════════════════
 #  TAB 2 – TIPPELÉS FORDULÓNKÉNT (Master-Detail nézet)
 # ════════════════════════════════════════════════════════════
-with tab2:
+with tab2:  # volt tab2
     fixtures_all, _ = get_fixtures()
     upcoming_all = sorted(
         [f for f in fixtures_all if not f.get('is_result')],
@@ -423,13 +595,26 @@ with tab2:
                             '🎯 Tippelj!</span>'
                         )
 
+                        # Gomb és kártya közötti rés megszüntetése CSS-sel
+                        btn_label = "✅ Tippelve · Részletek" if is_tipped else "🔮 Elemzés & Tippelés"
+                        btn_color = "#2ecc71" if is_tipped else "linear-gradient(135deg,#6c3fc5,#9b59f5)"
+                        btn_glow  = "rgba(46,204,113,0.4)" if is_tipped else "rgba(108,63,197,0.55)"
+                        btn_bg    = "#27ae60" if is_tipped else "#7c4fd5"
+
                         st.markdown(f"""
+                        <style>
+                        div[data-testid="stButton"] button[kind="secondary"]#btn_{fid},
+                        div[data-testid="column"] div[data-testid="stButton"]:has(button:contains("{btn_label}")) button {{
+                            margin-top: 0 !important;
+                            border-radius: 0 0 16px 16px !important;
+                        }}
+                        </style>
                         <div style="
                             background: linear-gradient(160deg, #1c1240 0%, #110c28 100%);
                             border: 1px solid rgba(108,63,197,0.38);
-                            border-radius: 18px;
+                            border-bottom: none;
+                            border-radius: 18px 18px 0 0;
                             padding: 18px 16px 16px;
-                            margin-bottom: 4px;
                             box-shadow: 0 6px 28px rgba(0,0,0,0.45);
                         ">
                             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
@@ -478,9 +663,16 @@ with tab2:
                                 </div>
                             </div>
                         </div>
+                        <style>
+                        div[data-testid="stButton"]:has(button[data-testid="tip_open_{fid}"]) button,
+                        button[data-testid="tip_open_{fid}"] {{
+                            border-radius: 0 0 16px 16px !important;
+                            margin-top: 0 !important;
+                            border-top: 1px solid rgba(108,63,197,0.5) !important;
+                        }}
+                        </style>
                         """, unsafe_allow_html=True)
 
-                        btn_label = "✅ Tippelve · Részletek" if is_tipped else "🔮 Elemzés & Tippelés"
                         if st.button(btn_label, key=f"tip_open_{fid}", use_container_width=True):
                             st.session_state.t2_selected_id = fid
                             st.rerun()
@@ -512,38 +704,52 @@ with tab2:
                     st.info(f"ℹ️ Újonc csapat észlelve — statisztikai helyettesítő alkalmazva: "
                             f"{', '.join(proxy_notes)}")
 
-            def make_submit(fx=fx, fid=fid, cp=cp):
+            def make_submit(fx=fx, fid=fid, cp=cp, res=res):
                 def on_submit(outcome, score, btts):
+                    # Kinyerjük a gép pontos végeredmény tippjét a mátrixból
+                    comp_score = "Egyéb"
+                    if res and res.get("extended") and res["extended"].get("top_scores"):
+                        comp_score = res["extended"]["top_scores"][0]["score"]
+
                     prof["total_tips"] += 1
                     prof["history"].insert(0, {
                         "date":         fx["date"],
                         "match":        f"{fx['home']} vs {fx['away']}",
                         "algorithm":    algo,
                         "user_tip":     outcome,
-                        "computer_tip": cp or "N/A",
                         "score_tip":    score,
+                        "computer_tip": cp or "N/A",
+                        "computer_score_tip": comp_score,
                         "btts_tip":     btts,
                         "real_result":  "Még nincs lejátszva",
                         "status":       "⏳ Függőben",
-                        "xp":           "+10 XP",
                         "fixture_id":   fid,
                     })
-                    add_xp(prof, 10)
+                    add_xp(prof, 50) # Csak egy kis fix XP a részvételért
                     save_profile(prof)
                     st.session_state.t2_selected_id = None
                     st.rerun()
                 return on_submit
 
+            # --- ITT VOLT A HIBA: Ezt a hívást kellett kibővíteni ---
             render_tipping_match_card(
-                fx=fx, res=res, comp_pick=cp, is_tipped=is_tipped,
-                form_key=f"tip_form_{fid}", choice_map=CHOICE_MAP, btts_map=BTTS_MAP,
-                on_submit=make_submit(), algo=algo
+                fx=fx, 
+                res=res, 
+                comp_pick=cp, 
+                is_tipped=is_tipped,
+                form_key=f"tip_form_{fid}", 
+                choice_map=CHOICE_MAP, 
+                btts_map=BTTS_MAP,
+                on_submit=make_submit(), 
+                prof=prof,                        # <--- Ezt hiányolta
+                save_profile_func=save_profile,
+                predictor=predictor,# <--- Ezt hiányolta
+                algo=algo
             )
-
 # ════════════════════════════════════════════════════════════
 #  TAB 3 – CSAPAT ELEMZŐ
 # ════════════════════════════════════════════════════════════
-with tab3:
+with tab3:  # volt tab3
     st.markdown(
         '<p style="font-family:Space Grotesk,sans-serif;font-size:22px;font-weight:700;'
         'color:#fff;margin-bottom:4px;">📋 Csapat Elemző</p>'
@@ -553,7 +759,7 @@ with tab3:
     )
 
     try:
-        all_teams_t3 = sorted(db.con.execute("SELECT team_name FROM league_standings").df()["team_name"].tolist())
+        all_teams_t3 = sorted(db.execute_query("SELECT team_name FROM league_standings")["team_name"].tolist())
     except Exception:
         all_teams_t3 = []
 
@@ -702,7 +908,7 @@ with tab3:
 #  FIX: dátum alapú rendezés (nem szöveg alapú) → augusztus elsőként
 #  FIX: alapértelmezetten a soron következő forduló nyílik meg
 # ════════════════════════════════════════════════════════════
-with tab4:
+with tab4:  # volt tab4
     st.markdown(
         '<p style="font-family:Space Grotesk,sans-serif;font-size:22px;font-weight:700;'
         'color:#fff;margin-bottom:4px;">📋 Lejátszandó Mérkőzések</p>'
@@ -861,34 +1067,65 @@ with tab4:
 # ════════════════════════════════════════════════════════════
 #  TAB 5 – TABELLA
 # ════════════════════════════════════════════════════════════
-with tab5:
+with tab5:  # volt tab5
     st.markdown('<p style="font-family:Space Grotesk,sans-serif;font-size:20px;font-weight:700;'
                 'color:#fff;margin-bottom:16px;">📊 Premier League Rangsor</p>', unsafe_allow_html=True)
-    try:
-        standings = db.con.execute(
-            "SELECT * FROM league_standings ORDER BY points DESC,(gf-ga) DESC").df()
-    except Exception:
-        standings = pd.DataFrame()
+                
+    seasons_t5 = ["2026/2027", "2025/2026", "2024/2025", "2023/2024", "2022/2023", "2021/2022", "2020/2021"]
+    
+    col_s1, col_s2 = st.columns([1, 4])
+    with col_s1:
+        sel_season_t5 = st.selectbox("Szezon választása:", seasons_t5, index=0, key="t5_season_select")
+        
+    standings = pd.DataFrame()
+    
+    # 1. Speciális eset: 2026/2027 (Kezdő, lenullázott tabella, amíg el nem indul a bajnokság)
+    if sel_season_t5 == "2026/2027":
+        # A fixtures_2627.json alapján induló 20 csapat
+        teams_2627 = [
+            "Arsenal", "Aston Villa", "Bournemouth", "Brentford", "Brighton", 
+            "Chelsea", "Coventry", "Crystal Palace", "Everton", "Fulham", 
+            "Hull", "Ipswich", "Leeds", "Liverpool", "Man City", "Man Utd", 
+            "Newcastle", "Nott'm Forest", "Spurs", "Sunderland"
+        ]
+        standings = pd.DataFrame({
+            "team_name": sorted(teams_2627),
+            "played": 0, "points": 0, "won": 0, "draw": 0, "lost": 0,
+            "gf": 0, "ga": 0, "avg_goals": 0.0, "avg_5": 0.0, "avg_10": 0.0
+        })
+    
+    # 2. Minden más szezon esetén (vagy ha már a 26/27-ben is lejátszottak meccseket)
+    else:
+        try:
+            db.update_league_standings(season=sel_season_t5, up_to_date=formatted_date)
+            standings = db.con.execute(
+                "SELECT * FROM league_standings ORDER BY points DESC,(gf-ga) DESC").df()
+        except Exception as e:
+            print(f"Hiba a tabella generálásakor: {e}")
 
+    # --- Kiíratás ---
     if standings.empty:
-        st.warning("Nincs elérhető rangsori adat.")
+        st.warning(f"Nincs elérhető rangsori adat a {sel_season_t5} szezonhoz.")
     else:
         standings.index = range(1, len(standings) + 1)
         standings = standings.reset_index().rename(columns={
             "index": "Hely", "team_name": "Csapat", "points": "Pont", "played": "Meccs",
             "won": "GY", "draw": "D", "lost": "V", "gf": "RG", "ga": "KG"})
+        
+        # GK (Gólkülönbség) oszlop előállítása
         gk = standings["RG"] - standings["KG"]
         standings["GK"] = gk.apply(lambda x: f"+{x}" if x > 0 else str(x))
+        
         show_full = st.checkbox("Részletes nézet", key="standings_full")
         cols = ["Hely", "Csapat", "Pont", "Meccs", "GY", "D", "V", "GK"]
         if show_full:
             cols = ["Hely", "Csapat", "Pont", "Meccs", "GY", "D", "V", "RG", "KG", "GK"]
+        
         render_standings_table(standings[cols])
-
 # ════════════════════════════════════════════════════════════
 #  TAB 6 – PROFIL & NAPLÓ
 # ════════════════════════════════════════════════════════════
-with tab6:
+with tab6:  # volt tab6
     fixtures_all, _ = get_fixtures()
     done_map = {(f['home'], f['away'], f['date']): f for f in fixtures_all if f.get('is_result')}
     changed = False
@@ -904,43 +1141,93 @@ with tab6:
         if not fx:
             continue
 
-        actual     = OUTCOME_LABELS[fx['result']]
-        is_correct = h["user_tip"] == actual
-        comp_ok    = h.get("computer_tip") == actual
-        base_xp    = 250 if is_correct else 50
-        bonus      = 150 if (is_correct and not comp_ok) else 0
-        xp_earned  = base_xp + bonus
-
-        if is_correct:
-            prof["correct_tips"]  += 1
-            prof["current_streak"] += 1
-            prof["max_streak"] = max(prof["max_streak"], prof["current_streak"])
-            if bonus:
-                prof["beat_computer"] = prof.get("beat_computer", 0) + 1
-        else:
-            prof["current_streak"] = 0
-        add_xp(prof, xp_earned)
-
-        extra, notes = 0, []
-        if h.get("score_tip") and fx.get("home_goals") is not None:
-            if h["score_tip"] == f"{fx['home_goals']}-{fx['away_goals']}":
-                extra += 300
-                notes.append("🎯 Pontos eredmény!")
-        if h.get("btts_tip") and fx.get("home_goals") is not None:
-            real_btts = "Igen" if fx["home_goals"] > 0 and fx["away_goals"] > 0 else "Nem"
-            if h["btts_tip"] == real_btts:
-                extra += 100
-                notes.append("🤝 BTTS eltalálva!")
-        if extra:
-            add_xp(prof, extra)
-            xp_earned += extra
+        actual        = OUTCOME_LABELS[fx['result']]
+        actual_score  = f"{fx['home_goals']}-{fx['away_goals']}"
+        # BTTS valós értéke: ha mindkét csapat szerzett gólt
+        try:
+            actual_btts = "Igen" if (int(fx['home_goals']) > 0 and int(fx['away_goals']) > 0) else "Nem"
+        except (TypeError, ValueError):
+            actual_btts = ""
 
         h["real_result"] = actual
-        h["status"] = (("✅ Nyertes" if is_correct else "❌ Vesztes")
-                       + (" · 🤖 Gépet vert!" if bonus else "")
-                       + (" · " + " · ".join(notes) if notes else ""))
-        h["xp"]    = f"+{xp_earned} XP"
-        changed    = True
+        h["real_score"]  = actual_score
+        h["real_btts"]   = actual_btts
+
+        # ── PONTOZÁS: Ember (új calculate_points logika) ──
+        u_result = calculate_points(
+            tip_outcome  = h.get("user_tip", ""),
+            real_outcome = actual,
+            tip_score    = h.get("score_tip", ""),
+            real_score   = actual_score,
+            tip_btts     = h.get("btts_tip", ""),
+            real_btts    = actual_btts,
+        )
+        user_pts = u_result["points"]
+
+        # ── PONTOZÁS: Gép ──
+        # A gép BTTS tippjét az extended adatokból nem tároltuk külön,
+        # ezért a valós BTTS-t hasonlítjuk a gép várható göljeihez (konzervatív: nincs btts pont a gépnek)
+        c_result = calculate_points(
+            tip_outcome  = h.get("computer_tip", ""),
+            real_outcome = actual,
+            tip_score    = h.get("computer_score_tip", ""),
+            real_score   = actual_score,
+            tip_btts     = "",   # gép nem kap BTTS pontot (nem tippelt BTTS-t)
+            real_btts    = actual_btts,
+        )
+        comp_pts = c_result["points"]
+
+        # Mentjük a pontokat + részletes break-down
+        h["user_points"]     = user_pts
+        h["computer_points"] = comp_pts
+        h["user_btts_correct"] = u_result.get("btts_correct", False)
+        h["ai_btts_correct"]   = c_result.get("btts_correct", False)
+
+        # ── XP, kredit és statisztikák frissítése ──
+        is_correct = u_result["outcome_correct"]
+        if is_correct:
+            prof["correct_tips"] += 1
+            prof["current_streak"] += 1
+            prof["max_streak"] = max(prof["max_streak"], prof["current_streak"])
+            if user_pts > comp_pts:
+                prof["beat_computer"] = prof.get("beat_computer", 0) + 1
+
+        else:
+            prof["current_streak"] = 0
+
+        # XP: 50 alap részvételért + pontonként 40 XP
+        xp_earned = 50 + (user_pts * 40)
+        add_xp(prof, xp_earned)
+
+        # KREDIT: helyes kimenetelért +1, GK bónuszért +1 extra, pontos végeredményért +3
+        credits_earned = 0
+        if is_correct:
+            credits_earned += 1
+        if u_result.get("gk_bonus"):
+            credits_earned += 1
+        if u_result.get("exact_score"):
+            credits_earned += 3   # felváltja a GK bónuszt, összesen +3 pontos végeredményért
+        prof["credits"] = prof.get("credits", 0) + credits_earned
+        h["credits_earned"] = credits_earned
+
+        # ── Státusz szöveg ──
+        breakdown = u_result.get("breakdown", [])
+        extras = []
+        if u_result.get("exact_score"):
+            extras.append("🎯 Pontos végeredmény!")
+        elif u_result.get("gk_bonus"):
+            extras.append("📐 GK bónusz!")
+        if u_result.get("btts_correct"):
+            extras.append("🤝 BTTS eltalálva!")
+        extra_str = " · ".join(extras)
+
+        if user_pts > 0:
+            h["status"] = f"✅ Befejezett (+{user_pts} Pont)" + (f" · {extra_str}" if extra_str else "")
+        else:
+            h["status"] = "❌ Befejezett (0 Pont)"
+
+        h["xp"] = f"+{xp_earned} XP"
+        changed = True
 
     if changed:
         save_profile(prof)
@@ -950,6 +1237,32 @@ with tab6:
         render_profile_card(prof)
     with col_s:
         render_stat_cards(prof)
+
+    # ── Kredit egyenleg ──
+    credits_now = prof.get("credits", 0)
+    st.markdown(
+        f'<div style="background:rgba(0,184,148,0.08);border:1px solid rgba(0,184,148,0.3);'
+        f'border-radius:14px;padding:14px 20px;margin-top:12px;display:flex;'
+        f'align-items:center;gap:12px;">'
+        f'<span style="font-size:22px;">💰</span>'
+        f'<div>'
+        f'<div style="font-size:11px;color:#7766aa;text-transform:uppercase;letter-spacing:1px;margin-bottom:2px;">Kredit egyenleg</div>'
+        f'<div style="font-family:\'Space Grotesk\',sans-serif;font-size:22px;font-weight:700;color:#00b894;">{credits_now} Kredit</div>'
+        f'</div>'
+        f'<div style="margin-left:auto;font-size:12px;color:#554488;line-height:1.6;">'
+        f'Helyes kimenetel: <b style="color:#c8b8ff;">+1</b> &nbsp;·&nbsp; '
+        f'GK bónusz: <b style="color:#c8b8ff;">+1</b> &nbsp;·&nbsp; '
+        f'Pontos végeredmény: <b style="color:#c8b8ff;">+3</b>'
+        f'</div>'
+        f'</div>',
+        unsafe_allow_html=True
+    )
+
+    # ── Jelvények ──
+    st.markdown("<br>", unsafe_allow_html=True)
+    from competition import _compute_summary, _render_achievements
+    _s = _compute_summary(prof.get("history", []))
+    _render_achievements(_s, prof.get("username", "Te"))
 
     st.markdown("<br>", unsafe_allow_html=True)
     st.markdown('<div class="history-header">🗂️ Tippelői napló</div>'
@@ -1037,6 +1350,12 @@ with tab6:
                     'color:#9b59f5;border-radius:20px;padding:2px 10px;font-size:11px;font-weight:700;">⚡ ' + xp + '</span>'
                     if xp else ""
                 )
+                cr_earned = h.get("credits_earned", 0)
+                credit_badge = (
+                    '<span style="background:rgba(0,184,148,0.18);border:1px solid rgba(0,184,148,0.4);'
+                    f'color:#00b894;border-radius:20px;padding:2px 10px;font-size:11px;font-weight:700;">💰 +{cr_earned} kr</span>'
+                    if cr_earned else ""
+                )
                 notes_html = ""
                 for note in ["🎯 Pontos eredmény!", "🤝 BTTS eltalálva!"]:
                     if note in status:
@@ -1077,7 +1396,7 @@ with tab6:
                     '<span style="font-size:11px;color:#7766aa;margin-left:10px;">📅 ' + date + '</span>'
                     '</div>'
                     '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">'
-                    + status_span + beat_badge + notes_html + xp_badge +
+                    + status_span + beat_badge + notes_html + xp_badge + credit_badge +
                     '</div></div>'
 
                     # adatok sor
