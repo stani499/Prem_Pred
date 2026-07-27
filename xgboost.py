@@ -1,16 +1,39 @@
-import pandas as pd
+"""
+xgboost.py
+==========
+XGBoost + LightGBM ensemble modell Premier League meccsek előrejelzéséhez.
+
+Feature-ök (13 db):
+  1–2.  xG-támadás vs. védelem különbség (hazai, vendég)
+  3–6.  Forma, xG-generálás, gólengedés, lövéspontosság különbsége
+  7.    Poisson-alapú xPts különbség
+  8.    Elo-rating különbség
+  9.    H2H (egymás elleni) mérleg
+  10–11. Hazai forma csak hazai meccsekből / vendég forma csak vendég meccsekből
+  12.   Logaritmikus pihenőnap-különbség
+  13.   Szezonos pontszám különbség
+
+Architektúra:
+  - XGBoost alap, isotonic kalibrációval
+  - LightGBM ensemble-tag
+  - Ensemble súlyok log-loss alapján optimalizálva (L-BFGS-B)
+  - Optionális Optuna hiperparaméter-hangolás
+"""
+
+import os
 import numpy as np
+import pandas as pd
 import xgboost as xgb
 import lightgbm as lgb
-import os
 import joblib
-from datetime import datetime, timedelta
+from datetime import datetime
 from sklearn.preprocessing import StandardScaler
 from sklearn.model_selection import TimeSeriesSplit
 from sklearn.calibration import CalibratedClassifierCV
 from scipy.optimize import minimize
-from models.poisson import PoissonModel
-from models.elo import EloManager
+
+from models.poisson import PoissonModel, is_promoted_team
+from models.elo     import EloManager
 
 try:
     import optuna
@@ -20,10 +43,82 @@ except ImportError:
     OPTUNA_AVAILABLE = False
 
 
+# ══════════════════════════════════════════════════════════════
+#  Konstansok
+# ══════════════════════════════════════════════════════════════
+
+MODEL_DIR        = "models/saved"
+XGB_PATH         = os.path.join(MODEL_DIR, "xgb_model.json")
+LGB_PATH         = os.path.join(MODEL_DIR, "lgb_model.txt")
+SCALER_PATH      = os.path.join(MODEL_DIR, "scaler.pkl")
+CALIBRATOR_PATH  = os.path.join(MODEL_DIR, "calibrator.pkl")
+ENSEMBLE_PATH    = os.path.join(MODEL_DIR, "ensemble_weights.pkl")
+
+RESULT_MAP       = {"H": 0, "D": 1, "A": 2}   # FTR → célváltozó
+SMOOTHING_CONST  = 0.015                        # Laplace-simítás a végső valószínűségekre
+
+# Tanítás/validáció/kalibráció arány: 60% / 20% / 20%
+TRAIN_RATIO      = 0.60
+VAL_RATIO        = 0.80
+
+# Szezon elején (nincs még statisztika) ezeket az értékeket használjuk
+# FONTOS: újonc/feljutott csapatok gyengébbek a ligaátlagnál – ezt tükrözze a fallback!
+# Liga-átlag: xg_gen ≈ 1.35, xg_con ≈ 1.35; egy újonc ezektől érdemben elmarad.
+ROOKIE_FALLBACK = {
+    "points": 0.4,  "xg_gen": 0.70, "xg_con": 1.75,
+    "shots": 7.5,   "shots_on_target": 2.3, "goals_conceded": 1.75,
+    "last_match_date": None,
+}
+
+# Közepes (bennmaradó) csapat fallbackje szezon elején – nem újonc, de nincs még adata
+MID_TABLE_FALLBACK = {
+    "points": 0.6,  "xg_gen": 0.90, "xg_con": 1.55,
+    "shots": 9.0,   "shots_on_target": 2.9, "goals_conceded": 1.55,
+    "last_match_date": None,
+}
+
+DEFAULT_REST_DAYS = 7   # Ha nincs utolsó meccs dátuma, ekkora pihenőt feltételezünk
+
+
+# ══════════════════════════════════════════════════════════════
+#  XGBoostModel
+# ══════════════════════════════════════════════════════════════
+
 class XGBoostModel:
-    def __init__(self, db, use_ensemble=True):
+    """
+    XGBoost + LightGBM ensemble meccs-eredmény előrejelző.
+
+    Attribútumok:
+        db           : adatbázis-kapcsolat (DatabaseManager)
+        elo_mgr      : megosztott EloManager (guard-dal védett)
+        poisson      : PoissonModel (xPts és várható gólok számításához)
+        use_ensemble : ha True, LGB modellt is betanít és belekeveri
+        xgb_model    : XGBClassifier
+        lgb_model    : lgb.Booster (None ha use_ensemble=False)
+        scaler       : StandardScaler
+        calibrator   : CalibratedClassifierCV (isotonic)
+        ensemble_w   : (xgb_súly, lgb_súly) tuple – tanítás alatt optimalizálódik
+    """
+
+    # Feature nevek (dokumentációhoz és importancia-plothoz)
+    FEATURE_NAMES = [
+        "h_xg_attack_vs_a_def",
+        "a_xg_attack_vs_h_def",
+        "form_diff",
+        "xg_gen_diff",
+        "goals_conceded_diff",
+        "shot_accuracy_diff",
+        "poisson_xpts_diff",
+        "elo_diff",
+        "h2h_balance",
+        "home_form_pts",      # csak hazai meccsekből
+        "away_form_pts",      # csak vendég meccsekből
+        "log_rest_days_diff",
+        "season_pts_diff",
+    ]
+
+    def __init__(self, db, use_ensemble: bool = True):
         self.db           = db
-        # FIX: EloManager guard-dal – build_history() csak egyszer fut le
         self.elo_mgr      = EloManager(db)
         self.poisson      = PoissonModel(db)
         self.use_ensemble = use_ensemble
@@ -31,88 +126,80 @@ class XGBoostModel:
         self.lgb_model    = None
         self.scaler       = None
         self.calibrator   = None
-        # FIX: ensemble súlyok tanítás közben optimalizálódnak (nem fix 60/40)
-        self.ensemble_w   = (0.6, 0.4)   # (xgb_w, lgb_w) – felülíródik train()-nél
+        self.ensemble_w   = (0.6, 0.4)   # Alapértelmezett; felülíródik tanítás után
 
-        self.model_dir       = "models/saved"
-        self.xgb_path        = os.path.join(self.model_dir, "xgb_model.json")
-        self.lgb_path        = os.path.join(self.model_dir, "lgb_model.txt")
-        self.scaler_path     = os.path.join(self.model_dir, "scaler.pkl")
-        self.calibrator_path = os.path.join(self.model_dir, "calibrator.pkl")
-        self.ensemble_path   = os.path.join(self.model_dir, "ensemble_weights.pkl")
+        self._load()
 
-        self.feature_names = [
-            "h_xg_attack_vs_a_def",
-            "a_xg_attack_vs_h_def",
-            "form_diff",
-            "xg_gen_diff",
-            "goals_conceded_diff",
-            "shot_accuracy_diff",
-            "poisson_xpts_diff",
-            "elo_diff",
-            "h2h_balance",
-            "home_form_pts",      # FIX: most már valóban csak hazai meccsek pontjai
-            "away_form_pts",      # FIX: most már valóban csak vendég meccsek pontjai
-            "log_rest_days_diff",
-            "season_pts_diff",
-        ]
-        self.load()
-
-    # ──────────────────────────────────────────────────────────────
+    # ──────────────────────────────────────────────────────────
     #  Betöltés / mentés
-    # ──────────────────────────────────────────────────────────────
-    def load(self):
-        if os.path.exists(self.xgb_path) and os.path.exists(self.scaler_path):
-            self.xgb_model = xgb.XGBClassifier()
-            self.xgb_model.load_model(self.xgb_path)
-            self.scaler = joblib.load(self.scaler_path)
-            if self.use_ensemble and os.path.exists(self.lgb_path):
-                self.lgb_model = lgb.Booster(model_file=self.lgb_path)
-            if os.path.exists(self.calibrator_path):
-                self.calibrator = joblib.load(self.calibrator_path)
-            # FIX: betöltjük az optimalizált ensemble súlyokat
-            if os.path.exists(self.ensemble_path):
-                self.ensemble_w = joblib.load(self.ensemble_path)
-            print(f"✅ Modellek betöltve. Ensemble súlyok: XGB={self.ensemble_w[0]:.2f} / LGB={self.ensemble_w[1]:.2f}")
-        else:
-            self._init_models()
+    # ──────────────────────────────────────────────────────────
 
-    def _init_models(self):
+    def _load(self) -> None:
+        """Betölti az összes mentett modell-fájlt, ha léteznek."""
+        if not (os.path.exists(XGB_PATH) and os.path.exists(SCALER_PATH)):
+            self._init_models()
+            return
+
+        self.xgb_model = xgb.XGBClassifier()
+        self.xgb_model.load_model(XGB_PATH)
+        self.scaler = joblib.load(SCALER_PATH)
+
+        if self.use_ensemble and os.path.exists(LGB_PATH):
+            self.lgb_model = lgb.Booster(model_file=LGB_PATH)
+
+        if os.path.exists(CALIBRATOR_PATH):
+            self.calibrator = joblib.load(CALIBRATOR_PATH)
+
+        if os.path.exists(ENSEMBLE_PATH):
+            self.ensemble_w = joblib.load(ENSEMBLE_PATH)
+
+    def _init_models(self) -> None:
+        """Alapértelmezett hiperparaméterekkel inicializálja az XGB modellt."""
         self.scaler    = StandardScaler()
         self.xgb_model = xgb.XGBClassifier(
-            n_estimators=300,
-            max_depth=5,
-            learning_rate=0.015,
-            objective="multi:softprob",
-            num_class=3,
-            reg_alpha=0.5,
-            reg_lambda=1.5,
-            min_child_weight=5,
-            subsample=0.75,
-            colsample_bytree=0.75,
-            gamma=0.1,
-            random_state=42,
-            early_stopping_rounds=30,
-            eval_metric="mlogloss",
+            n_estimators=300,      max_depth=5,        learning_rate=0.015,
+            objective="multi:softprob", num_class=3,
+            reg_alpha=0.5,         reg_lambda=1.5,     min_child_weight=5,
+            subsample=0.75,        colsample_bytree=0.75, gamma=0.1,
+            random_state=42,       early_stopping_rounds=30, eval_metric="mlogloss",
         )
 
-    def save(self):
-        os.makedirs(self.model_dir, exist_ok=True)
-        self.xgb_model.save_model(self.xgb_path)
-        joblib.dump(self.scaler, self.scaler_path)
+    def _save(self) -> None:
+        """Elmenti az összes modell-fájlt."""
+        os.makedirs(MODEL_DIR, exist_ok=True)
+        self.xgb_model.save_model(XGB_PATH)
+        joblib.dump(self.scaler, SCALER_PATH)
         if self.lgb_model is not None:
-            self.lgb_model.save_model(self.lgb_path)
+            self.lgb_model.save_model(LGB_PATH)
         if self.calibrator is not None:
-            joblib.dump(self.calibrator, self.calibrator_path)
-        joblib.dump(self.ensemble_w, self.ensemble_path)
-        print("💾 Modellek elmentve.")
+            joblib.dump(self.calibrator, CALIBRATOR_PATH)
+        joblib.dump(self.ensemble_w, ENSEMBLE_PATH)
 
-    # ──────────────────────────────────────────────────────────────
+    # ──────────────────────────────────────────────────────────
     #  Rolling statisztikák
-    #  FIX: home_only / away_only most valóban szűr helyszínre
-    # ──────────────────────────────────────────────────────────────
-    def get_team_rolling_stats(self, team, date, n_games=10,
-                               home_only=False, away_only=False):
+    # ──────────────────────────────────────────────────────────
+
+    def _get_rolling_stats(
+        self,
+        team: str,
+        date: str,
+        n_games: int = 10,
+        home_only: bool = False,
+        away_only: bool = False,
+    ) -> dict | None:
+        """
+        Az utolsó N meccs átlagos statisztikáját adja vissza.
+
+        Args:
+            home_only : csak hazai meccsek
+            away_only : csak vendég meccsek
+            (mindkettő False: minden meccs)
+
+        Returns:
+            dict (points, xg_gen, xg_con, shots, shots_on_target,
+                  goals_conceded, last_match_date)
+            vagy None ha nincs adat
+        """
         safe_team = team.replace("'", "''")
 
         if home_only:
@@ -122,22 +209,25 @@ class XGBoostModel:
         else:
             loc_filter = f"HomeTeam = '{safe_team}' OR AwayTeam = '{safe_team}'"
 
-        query = f"""
+        df = self.db.execute_query(f"""
             SELECT * FROM matches
             WHERE ({loc_filter}) AND Date < '{date}'
-            ORDER BY Date DESC LIMIT {n_games}
-        """
-        df = self.db.execute_query(query)
-        if len(df) == 0:
+            ORDER BY Date DESC
+            LIMIT {n_games}
+        """)
+
+        if df.empty:
             return None
 
         stats = {
             "points": 0, "xg_gen": 0, "xg_con": 0,
-            "shots": 0, "shots_on_target": 0, "goals_conceded": 0,
+            "shots": 0,  "shots_on_target": 0, "goals_conceded": 0,
             "last_match_date": df.iloc[0]["Date"],
         }
+
         for _, row in df.iterrows():
             is_home = row["HomeTeam"] == team
+
             if row["FTR"] == "D":
                 stats["points"] += 1
             elif (is_home and row["FTR"] == "H") or (not is_home and row["FTR"] == "A"):
@@ -161,21 +251,34 @@ class XGBoostModel:
             stats[key] /= n
         return stats
 
-    # ──────────────────────────────────────────────────────────────
-    #  H2H mérleg
-    # ──────────────────────────────────────────────────────────────
-    def get_h2h_balance(self, home_team, away_team, date, n_games=6):
+    # ──────────────────────────────────────────────────────────
+    #  Segéd: H2H mérleg
+    # ──────────────────────────────────────────────────────────
+
+    def _get_h2h_balance(
+        self,
+        home_team: str,
+        away_team: str,
+        date: str,
+        n_games: int = 6,
+    ) -> float:
+        """
+        Az egymás elleni meccsek alapján számított egyensúly.
+        +1 = hazai győzelem, -1 = vendég győzelem, 0 = döntetlen.
+        Normalizálva a meccstszámmal; 0.0 ha nincs előzmény.
+        """
         h = home_team.replace("'", "''")
         a = away_team.replace("'", "''")
-        query = f"""
+        df = self.db.execute_query(f"""
             SELECT HomeTeam, AwayTeam, FTR FROM matches
             WHERE ((HomeTeam = '{h}' AND AwayTeam = '{a}')
                 OR (HomeTeam = '{a}' AND AwayTeam = '{h}'))
               AND Date < '{date}'
-            ORDER BY Date DESC LIMIT {n_games}
-        """
-        df = self.db.execute_query(query)
-        if len(df) == 0:
+            ORDER BY Date DESC
+            LIMIT {n_games}
+        """)
+
+        if df.empty:
             return 0.0
 
         balance = 0
@@ -188,23 +291,25 @@ class XGBoostModel:
                 balance += -1 if actual_home == home_team else 1
         return balance / len(df)
 
-    # ──────────────────────────────────────────────────────────────
-    #  Szezonpontok
-    # ──────────────────────────────────────────────────────────────
-    def get_season_points(self, team, date):
-        safe_team  = team.replace("'", "''")
-        str_date   = str(date)
-        year       = int(str_date[:4])
-        month      = int(str_date[5:7])
-        season_year = year if month >= 7 else year - 1
+    # ──────────────────────────────────────────────────────────
+    #  Segéd: Szezonos pontszám
+    # ──────────────────────────────────────────────────────────
+
+    def _get_season_points(self, team: str, date: str) -> int:
+        """Az aktuális szezonban szerzett pontok száma a meccs előtt."""
+        safe_team    = team.replace("'", "''")
+        str_date     = str(date)
+        year         = int(str_date[:4])
+        month        = int(str_date[5:7])
+        season_year  = year if month >= 7 else year - 1
         season_start = f"{season_year}-07-01"
 
-        query = f"""
+        df  = self.db.execute_query(f"""
             SELECT HomeTeam, AwayTeam, FTR FROM matches
             WHERE (HomeTeam = '{safe_team}' OR AwayTeam = '{safe_team}')
               AND Date >= '{season_start}' AND Date < '{str_date}'
-        """
-        df  = self.db.execute_query(query)
+        """)
+
         pts = 0
         for _, row in df.iterrows():
             is_home = row["HomeTeam"] == team
@@ -214,221 +319,315 @@ class XGBoostModel:
                 pts += 3
         return pts
 
-    def get_previous_season_average(self, team):
-        # FIX: körkörös import elkerülése – a szezonszámítást lokálisan végezzük
-        import datetime as _dt
-        now = _dt.datetime.now()
-        current_season = f"{now.year}/{now.year + 1}" if now.month >= 7 else f"{now.year - 1}/{now.year}"
-        parts = current_season.split('/')
-        prev_season = f"{int(parts[0])-1}/{int(parts[1])-1}"
-        query = f"""
-            SELECT AVG(FTHG) as gf, AVG(FTAG) as ga FROM matches
-            WHERE HomeTeam = '{team.replace("'", "''")}' AND Season = '{prev_season}'
+    def _is_promoted_team(self, team: str, season: str) -> bool:
+        """Delegál a modul-szintű is_promoted_team()-hez (egy implementáció)."""
+        return is_promoted_team(self.db, team, season)
+
+    def _get_prev_season_avg(self, team: str) -> dict:
         """
-        df = self.db.execute_query(query)
-        gf = float(df.iloc[0]['gf']) if not df.empty and pd.notnull(df.iloc[0]['gf']) else 1.2
-        ga = float(df.iloc[0]['ga']) if not df.empty and pd.notnull(df.iloc[0]['ga']) else 1.4
+        Ha egy csapat még nem játszott az aktuális szezonban,
+        az előző szezon átlagos gólstatisztikáját adja vissza fallback-ként.
+
+        JAVÍTÁS: Újonc/feljutott csapatoknál (akik az előző PL szezonban nem szerepeltek)
+        kifejezetten gyenge ROOKIE_FALLBACK értékeket adunk vissza, hogy ne legyenek
+        mesterségesen erősek a ligaátlag-szintű fallback miatt.
+        """
+        import datetime as _dt
+        now            = _dt.datetime.now()
+        current_season = f"{now.year}/{now.year + 1}" if now.month >= 7 else f"{now.year - 1}/{now.year}"
+        parts          = current_season.split("/")
+        prev_season    = f"{int(parts[0]) - 1}/{int(parts[1]) - 1}"
+        safe_team      = team.replace("'", "''")
+
+        # Ha az előző szezonban sem szerepelt a PL-ben → újonc, gyenge prior
+        if self._is_promoted_team(team, current_season):
+            return ROOKIE_FALLBACK.copy()
+
+        df = self.db.execute_query(f"""
+            SELECT AVG(FTHG) as gf, AVG(FTAG) as ga FROM matches
+            WHERE HomeTeam = '{safe_team}' AND Season = '{prev_season}'
+        """)
+        gf = float(df.iloc[0]["gf"]) if not df.empty and pd.notnull(df.iloc[0]["gf"]) else 1.0
+        ga = float(df.iloc[0]["ga"]) if not df.empty and pd.notnull(df.iloc[0]["ga"]) else 1.5
+
         return {
-            "points": 1.4, "xg_gen": gf, "xg_con": ga,
-            "shots": 12.0, "shots_on_target": 4.0, "goals_conceded": ga,
-            "last_match_date": None
-        }
-
-    # ──────────────────────────────────────────────────────────────
-    #  Feature-sor összeállítása
-    #  FIX: home_only / away_only most valóban különböző adatot ad
-    # ──────────────────────────────────────────────────────────────
-    def build_feature_row(self, home_team, away_team, date, elo_info=None):
-        h_stats = self.get_team_rolling_stats(home_team, date)
-        a_stats = self.get_team_rolling_stats(away_team, date)
-
-        rookie_fallback = {
-            "points": 0.6, "xg_gen": 0.85, "xg_con": 1.55,
-            "shots": 8.5,  "shots_on_target": 2.8, "goals_conceded": 1.55,
+            "points": 1.2, "xg_gen": gf, "xg_con": ga,
+            "shots": 10.0, "shots_on_target": 3.2, "goals_conceded": ga,
             "last_match_date": None,
         }
-        if not h_stats:
-            h_stats = rookie_fallback.copy()
-        if not a_stats:
-            a_stats = rookie_fallback.copy()
 
-        # FIX: home_only / away_only szűrés most ténylegesen fut
-        h_home_stats = self.get_team_rolling_stats(home_team, date, n_games=5, home_only=True)
-        a_away_stats = self.get_team_rolling_stats(away_team, date, n_games=5, away_only=True)
+    # ──────────────────────────────────────────────────────────
+    #  Feature-sor összeállítása
+    # ──────────────────────────────────────────────────────────
 
-        h_acc = h_stats["shots_on_target"] / (h_stats["shots"] + 0.1)
-        a_acc = a_stats["shots_on_target"] / (a_stats["shots"] + 0.1)
+    def build_feature_row(
+        self,
+        home_team: str,
+        away_team: str,
+        date: str,
+        elo_info: dict | None = None,
+        season_pts_override: tuple[int, int] | None = None,
+    ) -> list | None:
+        """
+        13 feature-t számít a meccs bemeneti jellemzéséhez.
+        Ismeretlen csapatoknál ROOKIE_FALLBACK értékeket alkalmaz.
 
-        p_res  = self.poisson.calculate(home_team, away_team, up_to_date=date)
+        Returns:
+            list[float] (nan/inf helyett 0.0), vagy None hiba esetén
+        """
+        # Általános rolling stats (10 meccs, minden helyszín)
+        # Ha nincs adat (újonc/szezon eleje), _get_prev_season_avg ad intelligens prior-t:
+        # - feljutott csapatnál: ROOKIE_FALLBACK (gyenge)
+        # - bennmaradónál: előző szezon saját statisztikája
+        h_stats = self._get_rolling_stats(home_team, date) or self._get_prev_season_avg(home_team)
+        a_stats = self._get_rolling_stats(away_team, date) or self._get_prev_season_avg(away_team)
+
+        # Helyszín-specifikus forma (5 meccs, csak hazai ill. vendég)
+        h_home_stats = self._get_rolling_stats(home_team, date, n_games=5, home_only=True)
+        a_away_stats = self._get_rolling_stats(away_team, date, n_games=5, away_only=True)
+
+        home_form_pts = h_home_stats["points"] if h_home_stats else h_stats["points"]
+        away_form_pts = a_away_stats["points"] if a_away_stats else a_stats["points"]
+
+        # Lövéspontosság
+        h_acc    = h_stats["shots_on_target"] / (h_stats["shots"] + 0.1)
+        a_acc    = a_stats["shots_on_target"] / (a_stats["shots"] + 0.1)
+
+        # Poisson-alapú várható pontok
+        p_res = self.poisson.calculate(home_team, away_team, up_to_date=date)
         if p_res:
             h_xpts = (p_res["home_win_prob"] / 100 * 3) + (p_res["draw_prob"] / 100)
             a_xpts = (p_res["away_win_prob"] / 100 * 3) + (p_res["draw_prob"] / 100)
         else:
             h_xpts, a_xpts = 1.0, 1.0
 
-        h2h = self.get_h2h_balance(home_team, away_team, date)
-
-        # FIX: ha van helyszín-specifikus stat, azt használjuk; különben fallback az összes meccsre
-        home_form_pts = h_home_stats["points"] if h_home_stats else h_stats["points"]
-        away_form_pts = a_away_stats["points"] if a_away_stats else a_stats["points"]
-
-        def get_real_last_match_date(team_name, current_date):
-            safe_team = team_name.replace("'", "''")
-            query = f"""
-                SELECT Date FROM all_fixtures 
-                WHERE Team = '{safe_team}' AND Date < '{current_date}' 
-                ORDER BY Date DESC LIMIT 1
-            """
-            try:
-                df = self.db.execute_query(query)
-                if len(df) > 0:
-                    return df.iloc[0]['Date']
-            except Exception:
-                pass
-            return None
-
-        def days_since(last_date):
-            if pd.isnull(last_date) or last_date is None:
-                return 7  # Alapértelmezett 7 nap pihenő, ha nincs adat
-            try:
-                return max((pd.to_datetime(date).date() - pd.to_datetime(last_date).date()).days, 0)
-            except Exception:
-                return 7
-
-        # Lekérdezzük a valódi dátumokat (Kupákat is figyelembe véve)
-        real_last_date_h = get_real_last_match_date(home_team, date)
-        real_last_date_a = get_real_last_match_date(away_team, date)
-
-        # Kiszámoljuk a különbséget
-        rest_h = days_since(real_last_date_h)
-        rest_a = days_since(real_last_date_a)
-        
-        log_rest_diff = np.log1p(rest_h) - np.log1p(rest_a)
-
-        str_date      = str(date)
-        season_pts_h  = self.get_season_points(home_team, str_date)
-        season_pts_a  = self.get_season_points(away_team, str_date)
-
+        # Elo különbség
+        str_date = str(date)
         if elo_info:
             elo_diff = elo_info["h"] - elo_info["a"]
         else:
-            # FIX: build_history() guard – mindig helyes értéket ad vissza
             elo_diff = (
                 self.elo_mgr.get_rating(home_team, str_date)
                 - self.elo_mgr.get_rating(away_team, str_date)
             )
 
+        # Logaritmikus pihenőnap-különbség (kupamérkőzéseket is figyelembe véve)
+        real_last_h = self._get_last_match_date(home_team, str_date)
+        real_last_a = self._get_last_match_date(away_team, str_date)
+        rest_h      = self._days_since(real_last_h, str_date)
+        rest_a      = self._days_since(real_last_a, str_date)
+        log_rest_diff = np.log1p(rest_h) - np.log1p(rest_a)
+
+        # Szezonos pontszám különbség
+        # Ha cache-ből jön (prepare_dataset), nem indítunk DB query-t
+        if season_pts_override is not None:
+            season_pts_h, season_pts_a = season_pts_override
+        else:
+            season_pts_h = self._get_season_points(home_team, str_date)
+            season_pts_a = self._get_season_points(away_team, str_date)
+
         raw_row = [
-            h_stats["xg_gen"] - a_stats["xg_con"],
-            a_stats["xg_gen"] - h_stats["xg_con"],
-            h_stats["points"] - a_stats["points"],
-            h_stats["xg_gen"] - a_stats["xg_gen"],
-            h_stats["goals_conceded"] - a_stats["goals_conceded"],
-            h_acc - a_acc,
-            h_xpts - a_xpts,
-            elo_diff,
-            h2h,
-            home_form_pts,
-            away_form_pts,
-            log_rest_diff,
-            season_pts_h - season_pts_a,
+            h_stats["xg_gen"]        - a_stats["xg_con"],   # h_xg_attack_vs_a_def
+            a_stats["xg_gen"]        - h_stats["xg_con"],   # a_xg_attack_vs_h_def
+            h_stats["points"]        - a_stats["points"],   # form_diff
+            h_stats["xg_gen"]        - a_stats["xg_gen"],   # xg_gen_diff
+            h_stats["goals_conceded"]- a_stats["goals_conceded"],  # goals_conceded_diff
+            h_acc                    - a_acc,                # shot_accuracy_diff
+            h_xpts                   - a_xpts,              # poisson_xpts_diff
+            elo_diff,                                       # elo_diff
+            self._get_h2h_balance(home_team, away_team, str_date),  # h2h_balance
+            home_form_pts,                                  # home_form_pts
+            away_form_pts,                                  # away_form_pts
+            log_rest_diff,                                  # log_rest_days_diff
+            season_pts_h - season_pts_a,                   # season_pts_diff
         ]
 
+        # Nan/inf → 0.0
         return [
             float(v) if (v is not None and not pd.isnull(v) and not np.isinf(v)) else 0.0
             for v in raw_row
         ]
 
-    # ──────────────────────────────────────────────────────────────
+    def _get_last_match_date(self, team: str, before_date: str) -> str | None:
+        """Az utolsó lejátszott meccs dátuma (all_fixtures táblából, kupákat is beleértve)."""
+        safe_team = team.replace("'", "''")
+        try:
+            df = self.db.execute_query(f"""
+                SELECT Date FROM all_fixtures
+                WHERE Team = '{safe_team}' AND Date < '{before_date}'
+                ORDER BY Date DESC
+                LIMIT 1
+            """)
+            return df.iloc[0]["Date"] if not df.empty else None
+        except Exception:
+            return None
+
+    def _days_since(self, last_date, ref_date: str) -> int:
+        """Napok száma az utolsó meccs óta; None esetén DEFAULT_REST_DAYS."""
+        if pd.isnull(last_date) or last_date is None:
+            return DEFAULT_REST_DAYS
+        try:
+            return max(
+                (pd.to_datetime(ref_date).date() - pd.to_datetime(last_date).date()).days, 0
+            )
+        except Exception:
+            return DEFAULT_REST_DAYS
+
+    # ──────────────────────────────────────────────────────────
     #  Tanítóhalmaz előkészítése
-    # ──────────────────────────────────────────────────────────────
-    def prepare_dataset(self):
+    # ──────────────────────────────────────────────────────────
+
+    def _build_season_points_cache(self, df_matches: pd.DataFrame) -> dict[str, dict[str, int]]:
+        """
+        OPTIMALIZÁLÁS: Egyetlen menetben kumulatív szezonpontokat számít minden csapathoz,
+        ahelyett hogy meccsenként külön DB query-t indítana (_get_season_points).
+
+        Returns:
+            { date_str: { team: cumulative_points } }
+            Pl. cache["2024-11-01"]["Arsenal"] = 24
+        """
+        # Rendezés időrendben (már így jön, de biztosítjuk)
+        df = df_matches.sort_values("Date").copy()
+        df["Date"] = df["Date"].astype(str)
+
+        # Kumulatív pontok csapatonként, szezonon belül
+        running: dict[str, dict[str, int]] = {}   # { season: { team: pts } }
+        cache:   dict[str, dict[str, int]] = {}   # { date: { team: pts } }
+
+        for _, row in df.iterrows():
+            date   = str(row["Date"])
+            season = row.get("Season", "")
+            h      = row["HomeTeam"]
+            a      = row["AwayTeam"]
+            ftr    = row["FTR"]
+
+            # Snapshot BEFORE this match (meccs előtti állapot)
+            season_pts = running.setdefault(season, {})
+            if date not in cache:
+                cache[date] = {}
+            cache[date][h] = season_pts.get(h, 0)
+            cache[date][a] = season_pts.get(a, 0)
+
+            # Update running totals
+            if ftr == "D":
+                season_pts[h] = season_pts.get(h, 0) + 1
+                season_pts[a] = season_pts.get(a, 0) + 1
+            elif ftr == "H":
+                season_pts[h] = season_pts.get(h, 0) + 3
+            elif ftr == "A":
+                season_pts[a] = season_pts.get(a, 0) + 3
+
+        return cache
+
+    def prepare_dataset(self) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Az összes meccsből feature-mátrixot és célvektort épít.
+        Az Elo-history az első híváskor épül fel (guard-dal védett).
+
+        OPTIMALIZÁLÁS: A szezonos pontokat egyetlen menetben számítjuk ki
+        (_build_season_points_cache), így elkerüljük az N×2 per-meccs DB query-t.
+
+        Returns:
+            (X, y) numpy tömbök
+        """
         df_matches = self.db.execute_query("SELECT * FROM matches ORDER BY Date ASC")
-        # FIX: guard-dal védett, többszöri hívás esetén is csak egyszer fut
         self.elo_mgr.build_history()
+
+        # Szezonos pontok cache előre felépítve – nem kell meccsenként DB-t kérdezni
+        season_pts_cache = self._build_season_points_cache(df_matches)
 
         features, targets = [], []
         total, failed = 0, 0
-        print(f"🛠 Feature Engineering folyamatban {len(df_matches)} meccsen...")
 
         for _, match in df_matches.iterrows():
-            date   = match["Date"]
+            date   = str(match["Date"])
             h_team = match["HomeTeam"]
             a_team = match["AwayTeam"]
             total += 1
+
             try:
-                row = self.build_feature_row(h_team, a_team, date)
+                # Szezonos pontok a cache-ből (0 query helyett O(1))
+                day_cache    = season_pts_cache.get(date, {})
+                season_pts_h = day_cache.get(h_team, 0)
+                season_pts_a = day_cache.get(a_team, 0)
+
+                row = self.build_feature_row(
+                    h_team, a_team, date,
+                    season_pts_override=(season_pts_h, season_pts_a),
+                )
                 if row and np.all(np.isfinite(row)):
                     features.append(row)
-                    targets.append({"H": 0, "D": 1, "A": 2}[match["FTR"]])
+                    targets.append(RESULT_MAP[match["FTR"]])
                 else:
                     failed += 1
             except Exception as e:
                 failed += 1
-                import traceback
-                # FIX: nem állítjuk le a tanítást 3 hiba után; csak az első 5-öt logoljuk
                 if failed <= 5:
-                    print(f"❌ {h_team} vs {a_team} ({date}): {e}")
-                    print(traceback.format_exc())
+                    print(f"Feature-hiba ({h_team} vs {a_team}, {date}): {e}")
                 elif failed == 6:
-                    print("⚠️ További hibák előfordulnak, de a tanítás folytatódik...")
+                    print("További feature-hibák előfordulnak, tanítás folytatódik...")
 
-        print(f"✅ Feldolgozva: {total} meccs — Sikeres: {len(features)}, Kihagyott: {failed}")
+        print(f"Feldolgozva: {total} meccs | OK: {len(features)} | Kihagyva: {failed}")
         return np.array(features), np.array(targets)
 
-    # ──────────────────────────────────────────────────────────────
+    # ──────────────────────────────────────────────────────────
     #  Tanítás
-    # ──────────────────────────────────────────────────────────────
-    def train(self, tune_hyperparams=False):
-        print("📦 Adatok előkészítése a tanításhoz...")
+    # ──────────────────────────────────────────────────────────
+
+    def train(self, tune_hyperparams: bool = False) -> None:
+        """
+        Teljes tanítási pipeline:
+          1. Adatfrissítés és feature-generálás
+          2. 60/20/20 időrendi split
+          3. XGBoost tanítás (opcionális Optuna hangolással)
+          4. LightGBM tanítás (ha use_ensemble=True)
+          5. Ensemble súlyok log-loss alapú optimalizálása
+          6. Valószínűség-kalibráció (isotonic regression)
+          7. Mentés + holdout kiértékelés
+        """
         self.db.update_data()
         X, y = self.prepare_dataset()
 
         if len(X) < 200:
-            print("❌ Nincs elég adat (min. 200 minta szükséges).")
+            print("Tanítás leállítva: minimum 200 minta szükséges.")
             return
 
         n    = len(X)
-        i60  = int(n * 0.60)
-        i80  = int(n * 0.80)
+        i60  = int(n * TRAIN_RATIO)
+        i80  = int(n * VAL_RATIO)
 
-        X_train_raw, y_train = X[:i60], y[:i60]
+        X_train_raw, y_train = X[:i60],  y[:i60]
         X_val_raw,   y_val   = X[i60:i80], y[i60:i80]
-        X_cal_raw,   y_cal   = X[i80:],    y[i80:]
+        X_cal_raw,   y_cal   = X[i80:],  y[i80:]
 
         self.scaler.fit(X_train_raw)
         X_train = self.scaler.transform(X_train_raw)
         X_val   = self.scaler.transform(X_val_raw)
         X_cal   = self.scaler.transform(X_cal_raw)
 
+        # Opcionális hiperparaméter-hangolás
         if tune_hyperparams and OPTUNA_AVAILABLE:
             best_params = self._optuna_tune(X_train, y_train, X_val, y_val)
             self.xgb_model.set_params(**best_params)
 
-        print(f"🚀 XGBoost tanítása ({len(X_train)} train / {len(X_val)} val / {len(X_cal)} calib)...")
+        print(f"XGBoost tanítása ({len(X_train)} train / {len(X_val)} val / {len(X_cal)} calib)...")
         self.xgb_model.fit(
             X_train, y_train,
             eval_set=[(X_val, y_val)],
             verbose=False,
         )
 
+        # LightGBM
         if self.use_ensemble:
-            print("🚀 LightGBM tanítása...")
+            print("LightGBM tanítása...")
             lgb_train = lgb.Dataset(X_train, label=y_train)
             lgb_val   = lgb.Dataset(X_val,   label=y_val, reference=lgb_train)
             lgb_params = {
-                "objective":      "multiclass",
-                "num_class":      3,
-                "metric":         "multi_logloss",
-                "learning_rate":  0.02,
-                "num_leaves":     31,
-                "max_depth":      5,
-                "min_data_in_leaf": 20,
-                "feature_fraction": 0.8,
-                "bagging_fraction": 0.8,
-                "bagging_freq":   5,
-                "verbose":        -1,
-                "seed":           42,
+                "objective": "multiclass", "num_class": 3, "metric": "multi_logloss",
+                "learning_rate": 0.02,     "num_leaves": 31, "max_depth": 5,
+                "min_data_in_leaf": 20,    "feature_fraction": 0.8,
+                "bagging_fraction": 0.8,   "bagging_freq": 5,
+                "verbose": -1,             "seed": 42,
             }
             self.lgb_model = lgb.train(
                 lgb_params, lgb_train,
@@ -437,12 +636,12 @@ class XGBoostModel:
                 callbacks=[lgb.early_stopping(30, verbose=False)],
             )
 
-            # FIX: ensemble súlyok optimalizálása a calibration seten
-            print("⚖️ Ensemble súlyok optimalizálása (log-loss minimalizálás)...")
+            print("Ensemble súlyok optimalizálása...")
             self.ensemble_w = self._optimize_ensemble_weights(X_cal, y_cal)
-            print(f"✅ Optimalizált súlyok: XGB={self.ensemble_w[0]:.3f} / LGB={self.ensemble_w[1]:.3f}")
+            print(f"Ensemble: XGB={self.ensemble_w[0]:.3f} / LGB={self.ensemble_w[1]:.3f}")
 
-        print("📐 Valószínűség-kalibráció holdout seten...")
+        # Kalibráció
+        print("Valószínűség-kalibráció (isotonic)...")
         self.calibrator = None
         try:
             from sklearn.frozen import FrozenEstimator
@@ -455,15 +654,24 @@ class XGBoostModel:
                 calib.fit(X_cal, y_cal)
                 self.calibrator = calib
             except Exception as e:
-                print(f"⚠️ Valószínűség-kalibráció kihagyva: {e}")
+                print(f"Kalibráció kihagyva: {e}")
 
-        self.save()
+        self._save()
         self._evaluate(X_cal, y_cal)
 
-    # ──────────────────────────────────────────────────────────────
-    #  FIX: Ensemble súlyok log-loss alapú optimalizálása
-    # ──────────────────────────────────────────────────────────────
-    def _optimize_ensemble_weights(self, X_cal, y_cal):
+    # ──────────────────────────────────────────────────────────
+    #  Ensemble súlyok optimalizálása
+    # ──────────────────────────────────────────────────────────
+
+    def _optimize_ensemble_weights(
+        self,
+        X_cal: np.ndarray,
+        y_cal: np.ndarray,
+    ) -> tuple[float, float]:
+        """
+        L-BFGS-B optimalizálással megkeresi a log-loss-t minimalizáló
+        XGB/LGB keverési arányt a kalibrációs halmazon.
+        """
         from sklearn.metrics import log_loss as sk_log_loss
 
         xgb_proba = self.xgb_model.predict_proba(X_cal)
@@ -471,29 +679,33 @@ class XGBoostModel:
         lgb_proba = lgb_raw if len(lgb_raw.shape) > 1 else lgb_raw.reshape(-1, 3)
 
         def objective(w):
-            w_xgb = w[0]
-            w_lgb = 1.0 - w_xgb
-            blended = w_xgb * xgb_proba + w_lgb * lgb_proba
-            # Klip numerikus stabilitáshoz
+            blended = w[0] * xgb_proba + (1.0 - w[0]) * lgb_proba
             blended = np.clip(blended, 1e-7, 1.0)
             blended /= blended.sum(axis=1, keepdims=True)
             return sk_log_loss(y_cal, blended)
 
-        result = minimize(
-            objective,
-            x0=[0.6],
-            bounds=[(0.1, 0.9)],
-            method='L-BFGS-B'
-        )
-        w_xgb = float(result.x[0])
+        result = minimize(objective, x0=[0.6], bounds=[(0.1, 0.9)], method="L-BFGS-B")
+        w_xgb  = float(result.x[0])
         return (round(w_xgb, 4), round(1.0 - w_xgb, 4))
 
-    # ──────────────────────────────────────────────────────────────
-    #  Optuna hiperparaméter-keresés
-    # ──────────────────────────────────────────────────────────────
-    def _optuna_tune(self, X_train, y_train, X_val, y_val, n_trials=30):
+    # ──────────────────────────────────────────────────────────
+    #  Optuna hiperparaméter-hangolás
+    # ──────────────────────────────────────────────────────────
+
+    def _optuna_tune(
+        self,
+        X_train: np.ndarray,
+        y_train: np.ndarray,
+        X_val: np.ndarray,
+        y_val: np.ndarray,
+        n_trials: int = 30,
+    ) -> dict:
+        """
+        5-fold időrendi keresztvalidációval keresi az XGBoost legjobb
+        hiperparamétereit Optuna segítségével.
+        """
         from sklearn.metrics import log_loss as sk_log_loss
-        print("🔍 Optuna hiperparaméter-keresés (5-fold CV átlag)...")
+        print(f"Optuna hangolás ({n_trials} trial, 5-fold CV)...")
 
         X_all = np.vstack([X_train, X_val])
         y_all = np.hstack([y_train, y_val])
@@ -502,14 +714,14 @@ class XGBoostModel:
         def objective(trial):
             params = {
                 "n_estimators":     trial.suggest_int("n_estimators",     100, 400),
-                "max_depth":        trial.suggest_int("max_depth",         3, 7),
-                "learning_rate":    trial.suggest_float("learning_rate",   0.005, 0.05, log=True),
-                "reg_alpha":        trial.suggest_float("reg_alpha",       0.1, 1.0),
-                "reg_lambda":       trial.suggest_float("reg_lambda",      0.5, 2.0),
-                "min_child_weight": trial.suggest_int("min_child_weight",  3, 10),
-                "subsample":        trial.suggest_float("subsample",       0.6, 0.9),
-                "colsample_bytree": trial.suggest_float("colsample_bytree",0.6, 0.9),
-                "gamma":            trial.suggest_float("gamma",           0.0, 0.3),
+                "max_depth":        trial.suggest_int("max_depth",           3,   7),
+                "learning_rate":    trial.suggest_float("learning_rate",  0.005, 0.05, log=True),
+                "reg_alpha":        trial.suggest_float("reg_alpha",        0.1,  1.0),
+                "reg_lambda":       trial.suggest_float("reg_lambda",       0.5,  2.0),
+                "min_child_weight": trial.suggest_int("min_child_weight",     3,  10),
+                "subsample":        trial.suggest_float("subsample",        0.6,  0.9),
+                "colsample_bytree": trial.suggest_float("colsample_bytree", 0.6,  0.9),
+                "gamma":            trial.suggest_float("gamma",            0.0,  0.3),
             }
             fold_losses = []
             for tr_idx, vl_idx in tscv.split(X_all):
@@ -528,30 +740,58 @@ class XGBoostModel:
 
         study = optuna.create_study(direction="minimize")
         study.optimize(objective, n_trials=n_trials, show_progress_bar=True)
-        print(f"🏆 Legjobb CV log_loss: {study.best_value:.4f}")
+        print(f"Legjobb CV log_loss: {study.best_value:.4f}")
         return study.best_params
 
-    # ──────────────────────────────────────────────────────────────
+    # ──────────────────────────────────────────────────────────
     #  Kiértékelés
-    # ──────────────────────────────────────────────────────────────
-    def _evaluate(self, X_cal, y_cal):
+    # ──────────────────────────────────────────────────────────
+
+    def _evaluate(self, X_cal: np.ndarray, y_cal: np.ndarray) -> None:
+        """Holdout kiértékelés: classification report + log_loss."""
         from sklearn.metrics import classification_report, log_loss as sk_log_loss
+
         preds = self.xgb_model.predict(X_cal)
         proba = (
             self.calibrator.predict_proba(X_cal)
             if self.calibrator
             else self.xgb_model.predict_proba(X_cal)
         )
-        print("\n📊 Holdout kiértékelés (cal set — soha nem látta a modell):")
+        print("\nHoldout kiértékelés:")
         print(classification_report(y_cal, preds, target_names=["Home", "Draw", "Away"]))
         print(f"Log Loss (kalibrált): {sk_log_loss(y_cal, proba):.4f}")
 
-    # ──────────────────────────────────────────────────────────────
+    # ──────────────────────────────────────────────────────────
     #  Predikció
-    # ──────────────────────────────────────────────────────────────
-    def predict(self, home_team, away_team, date=None, elo_info=None, poisson_result=None):
+    # ──────────────────────────────────────────────────────────
+
+    def predict(
+        self,
+        home_team: str,
+        away_team: str,
+        date: str | None = None,
+        elo_info: dict | None = None,
+        poisson_result: dict | None = None,
+    ) -> dict | None:
+        """
+        Visszaadja a meccs kimenetelének valószínűségét és várható gólszámait.
+
+        Args:
+            home_team      : hazai csapat neve
+            away_team      : vendég csapat neve
+            date           : meccs dátuma (YYYY-MM-DD)
+            elo_info       : { 'h': float, 'a': float } – ha meg van adva, nem kérdezi le
+            poisson_result : előre kiszámított Poisson-eredmény dict (opcionális)
+
+        Returns:
+            {
+                home_win_prob, draw_prob, away_win_prob (%)
+                home_exp, away_exp (várható gólszám)
+            }
+            vagy None ha a modell vagy a feature-sor nem elérhető
+        """
         today      = datetime.now().strftime("%Y-%m-%d")
-        stats_date = date if date and date <= today else today
+        stats_date = date if (date and date <= today) else today
 
         row = self.build_feature_row(home_team, away_team, stats_date, elo_info)
         if row is None:
@@ -559,24 +799,26 @@ class XGBoostModel:
 
         X_input = np.array([row])
 
+        # Scaler ellenőrzés – ha nincs fittelve, kényszerített fit
         try:
             from sklearn.utils.validation import check_is_fitted
             check_is_fitted(self.scaler)
         except Exception:
-            print("⚠️ Scaler nem volt betanítva — kényszerített fit...")
             X_all, _ = self.prepare_dataset()
             self.scaler.fit(X_all)
-            os.makedirs(self.model_dir, exist_ok=True)
-            joblib.dump(self.scaler, self.scaler_path)
+            os.makedirs(MODEL_DIR, exist_ok=True)
+            joblib.dump(self.scaler, SCALER_PATH)
 
         X_scaled = self.scaler.transform(X_input)
 
-        if self.calibrator:
-            xgb_proba = self.calibrator.predict_proba(X_scaled)[0]
-        else:
-            xgb_proba = self.xgb_model.predict_proba(X_scaled)[0]
+        # XGBoost predikció (kalibrált, ha elérhető)
+        xgb_proba = (
+            self.calibrator.predict_proba(X_scaled)[0]
+            if self.calibrator
+            else self.xgb_model.predict_proba(X_scaled)[0]
+        )
 
-        # FIX: optimalizált ensemble súlyokat használjuk
+        # Ensemble keverés
         if self.use_ensemble and self.lgb_model is not None:
             lgb_raw   = self.lgb_model.predict(X_scaled)
             lgb_proba = np.array(lgb_raw).reshape(-1, 3)[0]
@@ -585,12 +827,11 @@ class XGBoostModel:
         else:
             probs = xgb_proba
 
-        smoothed = (probs + 0.015) / (probs + 0.015).sum()
+        # Laplace-simítás
+        smoothed = (probs + SMOOTHING_CONST) / (probs + SMOOTHING_CONST).sum()
 
-        if poisson_result:
-            p_res = poisson_result
-        else:
-            p_res = self.poisson.calculate(home_team, away_team, up_to_date=date)
+        # Várható gólszámok Poissonból
+        p_res = poisson_result or self.poisson.calculate(home_team, away_team, up_to_date=date)
 
         return {
             "home_win_prob": round(float(smoothed[0] * 100), 1),

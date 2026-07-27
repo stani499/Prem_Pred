@@ -1,71 +1,153 @@
+"""
+elo.py
+======
+Elo-értékelési rendszer Premier League csapatok számára.
+
+Működése:
+  - Az adatbázis összes meccsét időrendben feldolgozza
+  - Minden meccs előtti Elo-pontszámot eltárolja (history)
+  - Predikciónál visszaadja a meccs napján érvényes értéket
+"""
+
+import threading
 import pandas as pd
 
 
+# ══════════════════════════════════════════════════════════════
+#  Konstansok
+# ══════════════════════════════════════════════════════════════
+
+DEFAULT_RATING   = 1500.0   # Kezdő Elo-pontszám bennmaradó csapatoknak
+PROMOTED_RATING  = 1380.0   # Feljutott/újonc csapatok Elo-startértéke
+                             # ~120 pontos hátrány ≈ ~65-35% esélykülönbség egy átlagos PL csapat ellen
+DEFAULT_K_FACTOR = 20       # Elo frissítés mértéke meccsenként
+
+
+# ══════════════════════════════════════════════════════════════
+#  EloManager
+# ══════════════════════════════════════════════════════════════
+
 class EloManager:
-    def __init__(self, db, k_factor=20):
-        self.db = db
+    """
+    Elo-alapú erősorrendet számít és tárol Premier League csapatokhoz.
+
+    Attribútumok:
+        db        : adatbázis-kapcsolat (DatabaseManager)
+        k_factor  : Elo frissítési együttható (alapértelmezett: 20)
+        ratings   : { csapat_neve: legfrissebb_elo }
+        history   : { 'DÁTUM_CSAPAT': meccs_előtti_elo }
+    """
+
+    def __init__(self, db, k_factor: int = DEFAULT_K_FACTOR):
+        self.db       = db
         self.k_factor = k_factor
-        self.ratings = {}   # Legfrissebb pontszámok
-        self.history = {}   # { 'dátum_csapat': pontszám }
-        self._built = False # Guard: ne fusson le kétszer
+        self.ratings: dict[str, float] = {}
+        self.history: dict[str, float] = {}
+        self._built   = False   # Guard: a build_history() csak egyszer fut le ténylegesen
+        self._lock    = threading.Lock()  # Szál-biztos guard
 
-    def build_history(self):
-        """
-        Teljes Elo-történelmet épít fel az adatbázisból.
-        Guard-dal védett: többszöri hívás esetén csak egyszer fut le ténylegesen.
-        """
-        if self._built:
-            return
-        self._built = True
+    # ──────────────────────────────────────────────────────────
+    #  Történelem felépítése
+    # ──────────────────────────────────────────────────────────
 
-        query = "SELECT HomeTeam, AwayTeam, FTR, Date FROM matches ORDER BY Date ASC"
-        df = self.db.execute_query(query)
+    def build_history(self) -> None:
+        """
+        Feldolgozza az összes meccset és felépíti az Elo-történelmet.
+        Guard-dal védett: többszöri hívás esetén csak az első fut le.
+        Szál-biztos: threading.Lock védi a dupla belépést.
+        """
+        with self._lock:
+            if self._built:
+                return
+            self._built = True
+
+        df = self.db.execute_query(
+            "SELECT HomeTeam, AwayTeam, FTR, Date FROM matches ORDER BY Date ASC"
+        )
 
         if df.empty:
-            print("⚠️ EloManager: üres matches tábla, history nem épül fel.")
             return
 
-        current_ratings = {}
-        teams = pd.concat([df['HomeTeam'], df['AwayTeam']]).unique()
-        for t in teams:
-            current_ratings[t] = 1500.0
+        # Csapatok Elo-startértéke:
+        # - Bennmaradó csapatok (az előző szezonban is szerepeltek): DEFAULT_RATING (1500)
+        # - Feljutott/újonc csapatok (nem szerepeltek az előző szezonban): PROMOTED_RATING (1380)
+        # Az "előző szezon" = az adatbázis legkorábbi szezonja előtti időszak;
+        # a gyakorlatban az első szezonban mindenki 1500-ról indul, és csak az
+        # újonnan belépő csapatok (akik addig egyetlen meccsen sem szerepeltek) kapnak 1380-at.
+        all_teams    = pd.concat([df["HomeTeam"], df["AwayTeam"]]).unique()
+        seen_teams: set[str] = set()   # Csapatok akik már legalább egy meccset játszottak
+        current: dict[str, float] = {}
+
+        # Első menet: meghatározzuk melyik csapat "újonc" az első megjelenésekor
+        # Egy csapat újoncnak számít, ha az adatbázisban az első meccse előtt
+        # egyetlen korábbi meccsben sem szerepelt (sem hazai, sem vendégként).
+        # Megoldás: az összes csapatot alapból 1380-ra inicializáljuk,
+        # majd az első meccsük előtt emeljük 1500-ra ha már "ismert" (bennmaradó).
+        # Egyszerűbb megközelítés: az adatbázis legelső szezonjában mindenki 1500-ról indul;
+        # az azt követő szezonokban belépő új csapatok 1380-ról.
+        first_season_teams: set[str] = set()
+        if not df.empty:
+            first_season = str(df.iloc[0]["Date"])[:4]  # Az adatbázis legelső évének csapatai
+            first_season_df = df[df["Date"].astype(str).str[:4] == first_season]
+            first_season_teams = set(
+                pd.concat([first_season_df["HomeTeam"], first_season_df["AwayTeam"]]).unique()
+            )
+
+        for team in all_teams:
+            current[team] = DEFAULT_RATING if team in first_season_teams else PROMOTED_RATING
 
         for _, row in df.iterrows():
-            h, a, date = row['HomeTeam'], row['AwayTeam'], row['Date']
+            home, away, date = row["HomeTeam"], row["AwayTeam"], row["Date"]
 
-            # Meccs ELŐTTI pontszámokat mentjük a history-ba
-            self.history[f"{date}_{h}"] = current_ratings.get(h, 1500.0)
-            self.history[f"{date}_{a}"] = current_ratings.get(a, 1500.0)
+            # Meccs ELŐTTI értékeket mentjük a history-ba
+            self.history[f"{date}_{home}"] = current.get(home, PROMOTED_RATING)
+            self.history[f"{date}_{away}"] = current.get(away, PROMOTED_RATING)
 
-            r_h = current_ratings.get(h, 1500.0)
-            r_a = current_ratings.get(a, 1500.0)
-            e_h = 1 / (1 + 10 ** ((r_a - r_h) / 400))
-            s_h = 1.0 if row['FTR'] == 'H' else (0.5 if row['FTR'] == 'D' else 0.0)
+            # Várható eredmény és tényleges pontszám
+            r_home = current.get(home, PROMOTED_RATING)
+            r_away = current.get(away, PROMOTED_RATING)
+            expected_home = 1 / (1 + 10 ** ((r_away - r_home) / 400))
+            actual_home   = 1.0 if row["FTR"] == "H" else (0.5 if row["FTR"] == "D" else 0.0)
 
-            diff = self.k_factor * (s_h - e_h)
-            current_ratings[h] = r_h + diff
-            current_ratings[a] = r_a - diff
+            # Elo frissítés
+            delta = self.k_factor * (actual_home - expected_home)
+            current[home] = r_home + delta
+            current[away] = r_away - delta
 
-        self.ratings = current_ratings
-        print(f"✅ Elo-történelem felépítve ({len(df)} meccs, {len(current_ratings)} csapat).")
+        self.ratings = current
 
-    def get_rating(self, team, date=None):
+    # ──────────────────────────────────────────────────────────
+    #  Lekérdezés
+    # ──────────────────────────────────────────────────────────
+
+    def get_rating(self, team: str, date: str | None = None) -> float:
         """
-        Visszaadja a csapat Elo-pontszámát.
-        Ha date meg van adva, a history-ból olvassa (meccs előtti érték).
-        Ha nincs date, a legfrissebb ratinget adja vissza.
-        Mindkét esetben 1500.0 az alapértelmezett ismeretlen csapatnál.
+        Visszaadja egy csapat Elo-értékét.
+
+        Args:
+            team : csapat neve
+            date : ha meg van adva, a meccs előtti értéket adja vissza
+                   (history-ból); ha None, a legfrissebb értéket
+
+        Returns:
+            Elo-pontszám (float), ismeretlen csapatnál DEFAULT_RATING
         """
         if not self._built:
             self.build_history()
 
         if date:
-            return self.history.get(f"{date}_{team}", 1500.0)
-        return self.ratings.get(team, 1500.0)
+            # Ha a history-ban nincs meg: újonc csapat → PROMOTED_RATING
+            return self.history.get(f"{date}_{team}", PROMOTED_RATING)
+        # Ha a ratings-ban sincs: szintén újonc → PROMOTED_RATING
+        return self.ratings.get(team, PROMOTED_RATING)
 
-    def rebuild(self):
+    # ──────────────────────────────────────────────────────────
+    #  Karbantartás
+    # ──────────────────────────────────────────────────────────
+
+    def rebuild(self) -> None:
         """Kényszer-újraépítés (pl. adatfrissítés után)."""
-        self._built = False
+        self._built  = False
         self.ratings = {}
         self.history = {}
         self.build_history()

@@ -138,13 +138,18 @@ def update_espn_fixtures():
 
     con = duckdb.connect("premier_league.db")
     try:
-        # Atomi csere: először egy átmeneti táblába töltünk, majd egyetlen
-        # tranzakcióban cseréljük fel a régit. Ha az append meghibásodik,
-        # az eredeti all_fixtures tábla érintetlen marad.
-        con.execute("CREATE OR REPLACE TABLE all_fixtures_new AS SELECT * FROM all_fixtures WHERE 1=0")
-        con.append("all_fixtures_new", df)
+        # Atomi csere: a teljes művelet (törlés + feltöltés) egyetlen
+        # tranzakcióban fut, így részleges hiba esetén az eredeti
+        # all_fixtures tábla érintetlen marad.
+        # JAVÍTÁS: korábban az append a tranzakción KÍVÜL volt, ami azt
+        # jelentette, hogy ha a COMMIT előtt szétszakadt, all_fixtures_new
+        # teli maradt szeméttel, és a következő futtatás CREATE OR REPLACE
+        # nélkül hibás adatot olvasott volna be. Most az egész egy blokkban van.
+        con.execute("DROP TABLE IF EXISTS all_fixtures_new")
+        con.execute("CREATE TABLE all_fixtures_new AS SELECT * FROM all_fixtures WHERE 1=0")
         con.execute("BEGIN TRANSACTION")
         try:
+            con.append("all_fixtures_new", df)
             con.execute("DELETE FROM all_fixtures")
             con.execute("INSERT INTO all_fixtures SELECT * FROM all_fixtures_new")
             con.execute("COMMIT")

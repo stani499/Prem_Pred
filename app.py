@@ -30,8 +30,7 @@ FIXTURES_FILE = "fixtures_2627.json"
 PROFILE_FILE  = "user_profile.json"
 
 OUTCOME_LABELS = {'H': 'Hazai győzelem', 'D': 'Döntetlen', 'A': 'Vendég győzelem'}
-CHOICE_MAP     = {" 🏠  Hazai győzelem": "Hazai győzelem", " 🤝  Döntetlen": "Döntetlen", " ✈️  Vendég győzelem": "Vendég győzelem"}
-BTTS_MAP       = {" ✅  Igen (mindkettő szerez)": "Igen", " 🚫  Nem": "Nem"}
+
 
 # ════════════════════════════════════════════════════════════
 #  DB + PREDICTOR
@@ -114,6 +113,7 @@ def _db_has_data() -> bool:
     except Exception:
         return False
 
+@st.cache_data(ttl=1800, show_spinner=False)
 def _safe_predict(home, away, algorithm, date):
     try:
         return predictor.get_prediction(home, away, algorithm=algorithm,
@@ -153,8 +153,12 @@ def _ensure_profile_table():
 def load_profile() -> dict:
     try:
         _ensure_profile_table()
-        safe = _PROFILE_USERNAME.replace("'", "''")
-        df = db.execute_query(f"SELECT * FROM user_profile WHERE username = '{safe}' LIMIT 1")
+        # JAVÍTÁS: korábban f-string interpoláció volt (SQL injection kockázat),
+        # most paraméteres ? placeholder-t használunk.
+        df = db.execute_query(
+            "SELECT * FROM user_profile WHERE username = ? LIMIT 1",
+            [_PROFILE_USERNAME]
+        )
         if not df.empty:
             row = df.iloc[0].to_dict()
             p = dict(_DEFAULT_PROFILE)
@@ -190,37 +194,48 @@ def load_profile() -> dict:
 def save_profile(p: dict):
     try:
         _ensure_profile_table()
-        safe = _PROFILE_USERNAME.replace("'", "''")
+        # JAVÍTÁS: az összes értéket ? paraméteres placeholderrel adjuk át,
+        # így se SQL injection, se idézőjel-escape-elési hibák nem fordulhatnak elő.
+        # ON CONFLICT UPSERT: ha már létezik a username, frissíti az összes mezőt (DuckDB szintaxis).
         history_json = json.dumps(p.get("history", []), ensure_ascii=False)
+        params = [
+            _PROFILE_USERNAME,
+            int(p.get("user_level",     1)),
+            int(p.get("user_xp",        0)),
+            int(p.get("correct_tips",   0)),
+            int(p.get("total_tips",     0)),
+            int(p.get("max_streak",     0)),
+            int(p.get("current_streak", 0)),
+            int(p.get("beat_computer",  0)),
+            int(p.get("credits",        0)),
+            history_json,
+        ]
         with db.lock:
             existing = db.con.execute(
-                f"SELECT COUNT(*) FROM user_profile WHERE username = '{safe}'"
+                "SELECT COUNT(*) FROM user_profile WHERE username = ?",
+                [_PROFILE_USERNAME]
             ).fetchone()[0]
             if existing:
-                db.con.execute(f"""
+                db.con.execute("""
                     UPDATE user_profile SET
-                        user_level     = {int(p.get('user_level', 1))},
-                        xp             = {int(p.get('user_xp', 0))},
-                        correct_tips   = {int(p.get('correct_tips', 0))},
-                        total_tips     = {int(p.get('total_tips', 0))},
-                        max_streak     = {int(p.get('max_streak', 0))},
-                        current_streak = {int(p.get('current_streak', 0))},
-                        beat_computer  = {int(p.get('beat_computer', 0))},
-                        credits        = {int(p.get('credits', 0))},
-                        history_json   = '{history_json.replace("'", "''")}'
-                    WHERE username = '{safe}'
-                """)
+                        user_level      = ?,
+                        xp              = ?,
+                        correct_tips    = ?,
+                        total_tips      = ?,
+                        max_streak      = ?,
+                        current_streak  = ?,
+                        beat_computer   = ?,
+                        credits         = ?,
+                        history_json    = ?
+                    WHERE username = ?
+                """, params[1:] + [params[0]])
             else:
-                db.con.execute(f"""
+                db.con.execute("""
                     INSERT INTO user_profile
                         (username, user_level, xp, correct_tips, total_tips,
                          max_streak, current_streak, beat_computer, credits, history_json)
-                    VALUES ('{safe}', {int(p.get('user_level', 1))}, {int(p.get('user_xp', 0))},
-                            {int(p.get('correct_tips', 0))}, {int(p.get('total_tips', 0))},
-                            {int(p.get('max_streak', 0))}, {int(p.get('current_streak', 0))},
-                            {int(p.get('beat_computer', 0))}, {int(p.get('credits', 0))},
-                            '{history_json.replace("'", "''")}')
-                """)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, params)
     except Exception as e:
         print(f"⚠️ save_profile (DB) hiba: {e}")
         # Végső mentési fallback: ha az adatbázis-írás is sikertelen, JSON-ba mentünk
@@ -267,19 +282,6 @@ with st.sidebar:
     st.divider()
     render_sidebar_profile(prof)
 
-    st.subheader("🤖 Modell választó")
-    algo = st.selectbox("Algoritmus:", ["XGBoost", "Logisztikus Regresszió", "Poisson (Matematikai)", "Hibrid (Profi)"],
-                        label_visibility="collapsed")
-    st.divider()
-
-    try:
-        _df_dates = db.execute_query("SELECT MIN(Date) AS mn, MAX(Date) AS mx FROM matches")
-        min_date     = pd.to_datetime(_df_dates.iloc[0]['mn']).date() if not _df_dates.empty and _df_dates.iloc[0]['mn'] else datetime.date(2020, 9, 1)
-        default_date = pd.to_datetime(_df_dates.iloc[0]['mx']).date() if not _df_dates.empty and _df_dates.iloc[0]['mx'] else datetime.date.today()
-    except Exception:
-        min_date = datetime.date(2020, 9, 1)
-        default_date = datetime.date.today()
-    formatted_date = default_date.strftime("%Y-%m-%d")
 
     with st.expander("🔐 Admin felület"):
         pw = st.text_input("Jelszó:", type="password")
@@ -287,7 +289,7 @@ with st.sidebar:
             kind, msg = st.session_state.pop("admin_msg")
             getattr(st, kind)(msg)
        
-        # FIGYELEM: éles környezetben cseréld le a jelszót erősebb megoldásra!
+        
         if pw == "admin123":
             st.success("Admin belépés sikeres!")
             sel = st.date_input("Záró dátum:", value=default_date,
@@ -324,8 +326,10 @@ with st.sidebar:
                 # 2. Törlés az adatbázisból (ez hiányzott eddig!)
                 try:
                     with db.lock:
-                        safe = _PROFILE_USERNAME.replace("'", "''")
-                        db.con.execute(f"DELETE FROM user_profile WHERE username = '{safe}'")
+                        db.con.execute(
+                            "DELETE FROM user_profile WHERE username = ?",
+                            [_PROFILE_USERNAME]
+                        )
                 except Exception as e:
                     print(f"Hiba az adatbázis nullázásakor: {e}")
                 
@@ -691,7 +695,7 @@ with tab2:  # volt tab2
 
         if fx:
             is_tipped = fid in {h.get("fixture_id") for h in prof.get("history", [])}
-            res = _safe_predict(fx['home'], fx['away'], algorithm=algo, date=fx['date'])
+            res = _safe_predict(fx['home'], fx['away'], algorithm="Hibrid (Profi)", date=fx['date'])
             cp  = computer_pick(res) if res else None
 
             if res:
@@ -738,13 +742,11 @@ with tab2:  # volt tab2
                 comp_pick=cp, 
                 is_tipped=is_tipped,
                 form_key=f"tip_form_{fid}", 
-                choice_map=CHOICE_MAP, 
-                btts_map=BTTS_MAP,
                 on_submit=make_submit(), 
                 prof=prof,                        # <--- Ezt hiányolta
                 save_profile_func=save_profile,
                 predictor=predictor,# <--- Ezt hiányolta
-                algo=algo
+                algo=   "Hibrid (Profi)"
             )
 # ════════════════════════════════════════════════════════════
 #  TAB 3 – CSAPAT ELEMZŐ
@@ -1083,10 +1085,10 @@ with tab5:  # volt tab5
     if sel_season_t5 == "2026/2027":
         # A fixtures_2627.json alapján induló 20 csapat
         teams_2627 = [
-            "Arsenal", "Aston Villa", "Bournemouth", "Brentford", "Brighton", 
-            "Chelsea", "Coventry", "Crystal Palace", "Everton", "Fulham", 
-            "Hull", "Ipswich", "Leeds", "Liverpool", "Man City", "Man Utd", 
-            "Newcastle", "Nott'm Forest", "Spurs", "Sunderland"
+            "Arsenal", "Aston Villa", "Bournemouth", "Brentford", "Brighton",
+            "Chelsea", "Coventry", "Crystal Palace", "Everton", "Fulham",
+            "Hull", "Ipswich", "Leeds", "Liverpool", "Man City", "Man United",
+            "Newcastle", "Nott'm Forest", "Tottenham", "Sunderland"
         ]
         standings = pd.DataFrame({
             "team_name": sorted(teams_2627),
@@ -1177,11 +1179,21 @@ with tab6:  # volt tab6
         )
         comp_pts = c_result["points"]
 
-        # Mentjük a pontokat + részletes break-down
+        # Mentjük a pontokat + részletes break-down (flag-ek a badge-logikához)
         h["user_points"]     = user_pts
         h["computer_points"] = comp_pts
         h["user_btts_correct"] = u_result.get("btts_correct", False)
         h["ai_btts_correct"]   = c_result.get("btts_correct", False)
+        # A flag-szótárakat elmentjük, hogy a competition.py badge-logikája
+        # exact_score / gk_bonus alapján tudjon dönteni pontszám helyett.
+        h["u_result"] = {
+            "exact_score": u_result.get("exact_score", False),
+            "gk_bonus":    u_result.get("gk_bonus",    False),
+        }
+        h["c_result"] = {
+            "exact_score": c_result.get("exact_score", False),
+            "gk_bonus":    c_result.get("gk_bonus",    False),
+        }
 
         # ── XP, kredit és statisztikák frissítése ──
         is_correct = u_result["outcome_correct"]
@@ -1445,4 +1457,4 @@ with tab6:  # volt tab6
                               font=dict(family="Inter", color="#c8b8ff"),
                               xaxis=dict(gridcolor="rgba(108,63,197,0.15)"),
                               yaxis=dict(gridcolor="rgba(108,63,197,0.15)", range=[0, 105]))
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width='stretch')

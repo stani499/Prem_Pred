@@ -230,15 +230,21 @@ def calculate_points(tip_outcome: str, real_outcome: str,
 
 
 def _pts_badge(pts: int, result: dict | None = None) -> str:
-    """Pont-badge HTML a match history sorban – inline styles only."""
+    """
+    Pont-badge HTML a match history sorban – inline styles only.
+
+    Prioritás: exact_score > gk_bonus > kimenetel > BTTS > 0 pont.
+    A flag-eket (exact_score, gk_bonus) nézzük elsősorban, nem a pontszámot,
+    hogy a GK+BTTS kombináció (pts=5) ne kapjon tévesen pontos végeredmény badge-t.
+    """
     base = "display:inline-block;border-radius:12px;padding:3px 10px;font-size:11px;font-weight:700;margin-top:2px;"
     if result and result.get("exact_score"):
         return f'<div style="{base}background:rgba(253,203,110,0.2);color:#fdcb6e;border:1px solid rgba(253,203,110,0.4);">⭐ +{pts} (Pontos végeredmény!)</div>'
-    if result and result.get("gk_bonus") and pts >= 4:
+    if result and result.get("gk_bonus"):
         return f'<div style="{base}background:rgba(0,206,201,0.15);color:#00cec9;border:1px solid rgba(0,206,201,0.35);">🎯 +{pts} (GK bónusz)</div>'
     if pts >= 3:
         return f'<div style="{base}background:rgba(46,204,113,0.2);color:#2ecc71;border:1px solid rgba(46,204,113,0.4);">✅ +{pts} (Kimenetel)</div>'
-    if pts == 1:
+    if pts >= 1:
         return f'<div style="{base}background:rgba(116,185,255,0.15);color:#74b9ff;border:1px solid rgba(116,185,255,0.35);">🔵 +{pts} (BTTS)</div>'
     return f'<div style="{base}background:rgba(231,76,60,0.1);color:#e74c3c;border:1px solid rgba(231,76,60,0.2);">✗ 0 Pont</div>'
 
@@ -292,16 +298,7 @@ def _compute_summary(history: list) -> dict:
 #  SCOREBOARD
 # ══════════════════════════════════════════════════════════════
 def _render_scoreboard(s: dict, username: str):
-    if s["n"] == 0:
-        leader_html = leader_html_ai = ""
-    elif s["human_total"] > s["ai_total"]:
-        leader_html    = '<div class="score-win-badge">🏆 Te vezetsz!</div>'
-        leader_html_ai = ""
-    elif s["ai_total"] > s["human_total"]:
-        leader_html    = ""
-        leader_html_ai = '<div class="score-win-badge">🏆 AI vezet!</div>'
-    else:
-        leader_html = leader_html_ai = '<div class="score-win-badge">🤝 Döntetlen!</div>'
+    
 
     col_h, col_mid, col_a = st.columns([1, 0.45, 1], gap="small")
 
@@ -311,8 +308,6 @@ def _render_scoreboard(s: dict, username: str):
             <div class="score-label">👤 {username}</div>
             <div class="score-value">{s['human_total']}</div>
             <div class="score-pts">Bajnoki Pont</div>
-            {leader_html}
-        </div>
         """, unsafe_allow_html=True)
         st.markdown(f"""
         <div style="background:rgba(22,16,45,0.85);border:1px solid rgba(0,184,148,0.25);
@@ -344,7 +339,6 @@ def _render_scoreboard(s: dict, username: str):
             <div class="score-label">🤖 Hibrid AI</div>
             <div class="score-value">{s['ai_total']}</div>
             <div class="score-pts">Bajnoki Pont</div>
-            {leader_html_ai}
         </div>
         """, unsafe_allow_html=True)
         st.markdown(f"""
@@ -506,28 +500,10 @@ def _render_match_history(history: list):
         real  = h.get("real_result", "—")
         score = h.get("real_score", "")
 
-        badge_base = "display:inline-block;border-radius:12px;padding:3px 10px;font-size:11px;font-weight:700;margin-top:2px;"
-        if u_pts >= 5:
-            u_badge = '<div style="' + badge_base + 'background:rgba(253,203,110,0.2);color:#fdcb6e;border:1px solid rgba(253,203,110,0.4);">⭐ +' + str(u_pts) + ' (Pontos végeredmény!)</div>'
-        elif u_pts == 4:
-            u_badge = '<div style="' + badge_base + 'background:rgba(0,206,201,0.15);color:#00cec9;border:1px solid rgba(0,206,201,0.35);">🎯 +' + str(u_pts) + ' (GK bónusz)</div>'
-        elif u_pts >= 3:
-            u_badge = '<div style="' + badge_base + 'background:rgba(46,204,113,0.2);color:#2ecc71;border:1px solid rgba(46,204,113,0.4);">✅ +' + str(u_pts) + ' (Kimenetel)</div>'
-        elif u_pts == 1:
-            u_badge = '<div style="' + badge_base + 'background:rgba(116,185,255,0.15);color:#74b9ff;border:1px solid rgba(116,185,255,0.35);">🔵 +1 (BTTS)</div>'
-        else:
-            u_badge = '<div style="' + badge_base + 'background:rgba(231,76,60,0.1);color:#e74c3c;border:1px solid rgba(231,76,60,0.2);">✗ 0 Pont</div>'
-
-        if a_pts >= 5:
-            a_badge = '<div style="' + badge_base + 'background:rgba(253,203,110,0.2);color:#fdcb6e;border:1px solid rgba(253,203,110,0.4);">⭐ +' + str(a_pts) + ' (Pontos végeredmény!)</div>'
-        elif a_pts == 4:
-            a_badge = '<div style="' + badge_base + 'background:rgba(0,206,201,0.15);color:#00cec9;border:1px solid rgba(0,206,201,0.35);">🎯 +' + str(a_pts) + ' (GK bónusz)</div>'
-        elif a_pts >= 3:
-            a_badge = '<div style="' + badge_base + 'background:rgba(46,204,113,0.2);color:#2ecc71;border:1px solid rgba(46,204,113,0.4);">✅ +' + str(a_pts) + ' (Kimenetel)</div>'
-        elif a_pts == 1:
-            a_badge = '<div style="' + badge_base + 'background:rgba(116,185,255,0.15);color:#74b9ff;border:1px solid rgba(116,185,255,0.35);">🔵 +1 (BTTS)</div>'
-        else:
-            a_badge = '<div style="' + badge_base + 'background:rgba(231,76,60,0.1);color:#e74c3c;border:1px solid rgba(231,76,60,0.2);">✗ 0 Pont</div>'
+        # A _pts_badge() flag-alapú logikát használ (exact_score / gk_bonus),
+        # így GK+BTTS kombináció esetén is helyes badge jelenik meg.
+        u_badge = _pts_badge(u_pts, h.get("u_result"))
+        a_badge = _pts_badge(a_pts, h.get("c_result"))
 
         html += (
             '<div style="display:flex;background:' + bg + ';border-bottom:1px solid rgba(108,63,197,0.08);">'

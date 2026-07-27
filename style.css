@@ -1,6 +1,35 @@
+/* ================================================================
+   style.css
+   Premier League Predikciós Rendszer – globális stíluslap
+
+   Tartalom:
+     1.  Betűtípusok
+     2.  Alap (root, box-sizing)
+     3.  Sidebar
+     4.  Tabek
+     5.  Gombok
+     6.  Input mezők
+     7.  Metrika kártyák
+     8.  Adattábla (DataFrame)
+     9.  Vegyes elemek (hr, details, alert, radio, scrollbar, footer)
+    10.  Egyedi komponensek
+          10a. Fejléc banner (.pl-header)
+          10b. Profil kártya (.profile-card, .profile-avatar, stb.)
+          10c. Statisztika kártya (.stat-card)
+          10d. Meccs kártya (.match-card, .vs-badge)
+          10e. Kiterjesztett piacok (.market-card, .score-pill)
+          10f. Fixture lista (.fixture-row, .fixture-badge-*)
+          10g. Előzmények (.history-header)
+          10h. Tabella (.standings-wrap, .standings-bg, stb.)
+================================================================ */
+
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap');
 
-/* ── ROOT ── */
+
+/* ────────────────────────────────────────────────────────────
+   1. Alap
+──────────────────────────────────────────────────────────── */
+
 .stApp {
     color: #e8e4f0;
     font-family: 'Inter', sans-serif;
@@ -10,7 +39,11 @@
     box-sizing: border-box;
 }
 
-/* ── SIDEBAR ── */
+
+/* ────────────────────────────────────────────────────────────
+   2. Sidebar
+──────────────────────────────────────────────────────────── */
+
 [data-testid="stSidebar"] {
     background: rgba(12, 9, 28, 0.97) !important;
     border-right: 1px solid rgba(120, 80, 220, 0.18) !important;
@@ -27,7 +60,11 @@
     color: #c8bfe8 !important;
 }
 
-/* ── TABS ── */
+
+/* ────────────────────────────────────────────────────────────
+   3. Tabek
+──────────────────────────────────────────────────────────── */
+
 .stTabs [data-baseweb="tab-list"] {
     background: rgba(22, 16, 45, 0.7);
     border-radius: 14px;
@@ -52,7 +89,11 @@
     box-shadow: 0 2px 12px rgba(108, 63, 197, 0.4);
 }
 
-/* ── BUTTONS ── */
+
+/* ────────────────────────────────────────────────────────────
+   4. Gombok
+──────────────────────────────────────────────────────────── */
+
 .stButton>button {
     background: linear-gradient(135deg, #6c3fc5 0%, #9b59f5 100%);
     color: white;
@@ -76,6 +117,7 @@
     transform: translateY(0px);
 }
 
+/* Form submit gomb (zöld változat) */
 .stFormSubmitButton>button {
     background: linear-gradient(135deg, #00b894 0%, #00cec9 100%) !important;
     color: white !important;
@@ -92,7 +134,11 @@
     box-shadow: 0 8px 24px rgba(0, 184, 148, 0.45) !important;
 }
 
-/* ── INPUTS ── */
+
+/* ────────────────────────────────────────────────────────────
+   5. Input mezők
+──────────────────────────────────────────────────────────── */
+
 .stSelectbox [data-baseweb="select"]>div,
 .stTextInput>div>div>input {
     background: rgba(22, 16, 45, 0.8) !important;
@@ -101,7 +147,11 @@
     color: #e8e4f0 !important;
 }
 
-/* ── METRICS ── */
+
+/* ────────────────────────────────────────────────────────────
+   6. Metrika kártyák
+──────────────────────────────────────────────────────────── */
+
 div[data-testid="stMetric"] {
     background: rgba(22, 16, 45, 0.75) !important;
     backdrop-filter: blur(20px);
@@ -128,7 +178,11 @@ div[data-testid="stMetricValue"] {
     font-size: 28px !important;
 }
 
-/* ── DATAFRAME ── */
+
+/* ────────────────────────────────────────────────────────────
+   7. DataFrame
+──────────────────────────────────────────────────────────── */
+
 .stDataFrame {
     border-radius: 14px;
     overflow: hidden;
@@ -140,7 +194,11 @@ div[data-testid="stMetricValue"] {
     border-radius: 14px !important;
 }
 
-/* ── MISC ── */
+
+/* ────────────────────────────────────────────────────────────
+   8. Vegyes elemek
+──────────────────────────────────────────────────────────── */
+
 hr {
     border-color: rgba(108, 63, 197, 0.2) !important;
     margin: 16px 0;
@@ -165,6 +223,7 @@ details {
     color: #c8b8ff !important;
 }
 
+/* Scrollbar */
 ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
@@ -179,6 +238,7 @@ details {
     border-radius: 3px;
 }
 
+/* Streamlit rendszerelemek elrejtése */
 div[data-testid="stStatusWidget"],
 footer {
     visibility: hidden !important;
@@ -189,6 +249,7 @@ header[data-testid="stHeader"] {
     box-shadow: none !important;
 }
 
+/* Sidebar toggle mindig látható */
 [data-testid="stSidebarCollapsedControl"],
 [data-testid="collapsedControl"] {
     visibility: visible !important;
@@ -196,11 +257,13 @@ header[data-testid="stHeader"] {
     display: flex !important;
 }
 
-/* ═══════════════════════════════
-   CUSTOM COMPONENTS
-═══════════════════════════════ */
 
-/* Header banner */
+/* ================================================================
+   10. Egyedi komponensek
+================================================================ */
+
+/* ── 10a. Fejléc banner ── */
+
 .pl-header {
     background: linear-gradient(135deg, #1a0f3a 0%, #0d0920 50%, #120830 100%);
     border: 1px solid rgba(108, 63, 197, 0.35);
@@ -214,6 +277,7 @@ header[data-testid="stHeader"] {
     overflow: hidden;
 }
 
+/* Dekoratív radial gradient a fejléc jobb sarkában */
 .pl-header::before {
     content: '';
     position: absolute;
@@ -243,7 +307,9 @@ header[data-testid="stHeader"] {
     margin: 0;
 }
 
-/* Profile card */
+
+/* ── 10b. Profil kártya ── */
+
 .profile-card {
     background: linear-gradient(160deg, #1f1540 0%, #130d2a 100%);
     border: 1px solid rgba(108, 63, 197, 0.4);
@@ -254,6 +320,7 @@ header[data-testid="stHeader"] {
     overflow: hidden;
 }
 
+/* Dekoratív glow a kártya jobb alsó sarkában */
 .profile-card::after {
     content: '';
     position: absolute;
@@ -315,6 +382,7 @@ header[data-testid="stHeader"] {
     margin-bottom: 8px;
 }
 
+/* XP progress bar */
 .xp-bar-bg {
     background: rgba(108, 63, 197, 0.2);
     border-radius: 6px;
@@ -336,7 +404,9 @@ header[data-testid="stHeader"] {
     font-weight: 600;
 }
 
-/* Stat card */
+
+/* ── 10c. Statisztika kártya ── */
+
 .stat-card {
     background: rgba(22, 16, 45, 0.8);
     border: 1px solid rgba(108, 63, 197, 0.25);
@@ -372,7 +442,9 @@ header[data-testid="stHeader"] {
     color: #665599;
 }
 
-/* Match card */
+
+/* ── 10d. Meccs kártya ── */
+
 .match-card {
     background: linear-gradient(160deg, #1a1035 0%, #110c28 100%);
     border: 1px solid rgba(108, 63, 197, 0.3);
@@ -408,7 +480,7 @@ header[data-testid="stHeader"] {
     color: #9b59f5;
 }
 
-/* Info boxes */
+/* Info dobozok a kártya alján */
 .section-title {
     font-family: 'Space Grotesk', sans-serif;
     font-size: 16px;
@@ -443,7 +515,9 @@ header[data-testid="stHeader"] {
     gap: 8px;
 }
 
-/* Extended market cards */
+
+/* ── 10e. Kiterjesztett piacok ── */
+
 .market-card {
     background: rgba(22, 16, 45, 0.75);
     border: 1px solid rgba(108, 63, 197, 0.25);
@@ -477,6 +551,7 @@ header[data-testid="stHeader"] {
     color: #fff;
 }
 
+/* Eredmény pill (pl. "1-0  8%") */
 .score-pill {
     display: inline-block;
     background: rgba(108, 63, 197, 0.18);
@@ -497,7 +572,9 @@ header[data-testid="stHeader"] {
     margin-left: 6px;
 }
 
-/* Fixtures */
+
+/* ── 10f. Fixture lista ── */
+
 .fixtures-header {
     font-family: 'Space Grotesk', sans-serif;
     font-size: 22px;
@@ -512,6 +589,7 @@ header[data-testid="stHeader"] {
     margin-bottom: 20px;
 }
 
+/* Napi fejléc a fixture csoporton belül */
 .fixture-day-label {
     font-family: 'Space Grotesk', sans-serif;
     font-size: 13px;
@@ -571,6 +649,7 @@ header[data-testid="stHeader"] {
     font-weight: 400;
 }
 
+/* Státusz badge-ek */
 .fixture-badge-played {
     background: rgba(46, 204, 113, 0.15);
     border: 1px solid rgba(46, 204, 113, 0.3);
@@ -605,7 +684,9 @@ header[data-testid="stHeader"] {
     font-size: 15px;
 }
 
-/* History */
+
+/* ── 10g. Előzmények ── */
+
 .history-header {
     font-family: 'Space Grotesk', sans-serif;
     font-size: 22px;
@@ -620,7 +701,9 @@ header[data-testid="stHeader"] {
     margin-bottom: 20px;
 }
 
-/* Standings */
+
+/* ── 10h. Tabella ── */
+
 .standings-wrap {
     position: relative;
     border-radius: 20px;
@@ -628,6 +711,7 @@ header[data-testid="stHeader"] {
     border: 1px solid rgba(108, 63, 197, 0.3);
 }
 
+/* Elmosott stadion háttérkép */
 .standings-bg {
     position: absolute;
     inset: 0;
@@ -637,6 +721,7 @@ header[data-testid="stHeader"] {
     z-index: 1;
 }
 
+/* Sötét overlay a háttérkép fölé */
 .standings-overlay {
     position: absolute;
     inset: 0;
@@ -644,6 +729,7 @@ header[data-testid="stHeader"] {
     z-index: 2;
 }
 
+/* A tényleges tartalom a z-index csúcsán */
 .standings-content {
     position: relative;
     z-index: 3;

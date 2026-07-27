@@ -208,8 +208,16 @@ class DataLayer:
             final_df["HxG"]  = None   # xG-t az update_all_xg tölti ki
             final_df["AxG"]  = None
             with self.lock:
-                self.con.execute("DELETE FROM matches")
-                self.con.append("matches", final_df)
+                self.con.execute("BEGIN TRANSACTION")
+                try:
+                    self.con.execute("DELETE FROM matches")
+                    self.con.append("matches", final_df)
+                    self.con.execute("COMMIT")
+                    print(f"✅ {len(final_df)} meccs elmentve a matches táblába.")
+                except Exception as e:
+                    self.con.execute("ROLLBACK")
+                    print(f"❌ matches tábla írása sikertelen, visszaállítva: {e}")
+                    return
             self.update_all_xg()   # xG-szinkronizálás Understat-ről
 
     # ── xG szinkronizálás (Understat) ────────────────────────────────
@@ -272,8 +280,15 @@ class DataLayer:
         df_final["Date"] = pd.to_datetime(df_final["Date"])
 
         with self.lock:
-            self.con.execute("DELETE FROM matches")
-            self.con.append("matches", df_final)
+            self.con.execute("BEGIN TRANSACTION")
+            try:
+                self.con.execute("DELETE FROM matches")
+                self.con.append("matches", df_final)
+                self.con.execute("COMMIT")
+            except Exception as e:
+                self.con.execute("ROLLBACK")
+                print(f"❌ xG visszaírás sikertelen, az eredeti adat megmaradt: {e}")
+                return
 
         print(f"✅ xG adatok szinkronizálva ({len(df_final)} meccs).")
 
@@ -369,35 +384,46 @@ class DataLayer:
             if result_df.empty:
                 return
 
-            # Az utolsó 5/10 meccs gólátlagát SQL-ablakfüggvény helyett
-            # pandással számítjuk, mert csapatonként eltérő sorrend kell.
-            avg_data = {}
-            for team in result_df["team_name"]:
-                safe = team.replace("'", "''")
-                df_t = self.con.execute(f"""
-                    SELECT HomeTeam, AwayTeam, FTHG, FTAG
-                    FROM (SELECT * FROM matches WHERE Season='{season}' {date_filter})
-                    WHERE HomeTeam = '{safe}' OR AwayTeam = '{safe}'
-                    ORDER BY Date DESC
-                """).df()
-
-                def team_gf(df, t):
-                    """Visszaadja az adott csapat által szerzett gólokat soronként."""
-                    return df.apply(
-                        lambda r: r["FTHG"] if r["HomeTeam"] == t else r["FTAG"], axis=1
-                    )
-
-                gf_series = team_gf(df_t, team)
-                avg_data[team] = {
-                    "avg_5":  round(gf_series.head(5).mean(),  2) if len(df_t) >= 1 else 0.0,
-                    "avg_10": round(gf_series.head(10).mean(), 2) if len(df_t) >= 1 else 0.0,
+            # ── Utolsó 5/10 meccs gólátlaga – egyetlen SQL-lel ────────
+            # Egy lekérdezéssel kihozzuk az összes csapat összes meccsét,
+            # majd SQL ablakfüggvénnyel számítjuk a futó gólátlagot.
+            # Ez kiváltja a korábbi 20 egyedi lekérdezést + Python ciklust.
+            avg_sql = f"""
+            WITH base AS (
+                -- Minden meccs kétszer jelenik meg: egyszer hazai, egyszer vendég nézőpontból
+                SELECT Date, HomeTeam AS team, FTHG AS gf
+                FROM matches WHERE Season='{season}' {date_filter}
+                UNION ALL
+                SELECT Date, AwayTeam AS team, FTAG AS gf
+                FROM matches WHERE Season='{season}' {date_filter}
+            ),
+            ranked AS (
+                -- Meccsek sorszámozása csapatonként, legújabbtól számozva
+                SELECT team, gf,
+                    ROW_NUMBER() OVER (PARTITION BY team ORDER BY Date DESC) AS rn
+                FROM base
+            )
+            SELECT
+                team,
+                ROUND(AVG(CASE WHEN rn <= 5  THEN gf END), 2) AS avg_5,
+                ROUND(AVG(CASE WHEN rn <= 10 THEN gf END), 2) AS avg_10
+            FROM ranked
+            GROUP BY team
+            """
+            avg_df = self.con.execute(avg_sql).df()
+            avg_map = {
+                row["team"]: {
+                    "avg_5":  float(row["avg_5"]  or 0.0),
+                    "avg_10": float(row["avg_10"] or 0.0),
                 }
+                for _, row in avg_df.iterrows()
+            }
 
             result_df["avg_5"]  = result_df["team_name"].map(
-                lambda t: avg_data.get(t, {}).get("avg_5",  0.0)
+                lambda t: avg_map.get(t, {}).get("avg_5",  0.0)
             )
             result_df["avg_10"] = result_df["team_name"].map(
-                lambda t: avg_data.get(t, {}).get("avg_10", 0.0)
+                lambda t: avg_map.get(t, {}).get("avg_10", 0.0)
             )
 
             self.con.execute("DELETE FROM league_standings")
