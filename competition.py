@@ -262,13 +262,15 @@ def _compute_summary(history: list) -> dict:
     h_correct = sum(1 for h in played if h.get("user_points", 0) >= 3)
     a_correct = sum(1 for h in played if h.get("computer_points", 0) >= 3)
 
-    # Telitalálat = pontos végeredmény = 5+ pont (3 kimenetel + 2 bónusz)
-    h_perfect = sum(1 for h in played if h.get("user_points", 0) >= 5)
-    a_perfect = sum(1 for h in played if h.get("computer_points", 0) >= 5)
+    # Telitalálat = pontos végeredmény flag (nem pontszám-küszöb!).
+    # Pontszám-alapú detektálás félrevisz: pl. 3 (kimenetel) + 1 (BTTS) = 4 pt
+    # pontszám alapján GK-nak látszana, holott GK bónusz nem volt.
+    h_perfect = sum(1 for h in played if h.get("u_result", {}).get("exact_score", False))
+    a_perfect = sum(1 for h in played if h.get("c_result", {}).get("exact_score", False))
 
-    # GK bónusz = 4 pont (3 kimenetel + 1 GK)
-    h_gk = sum(1 for h in played if h.get("user_points", 0) == 4)
-    a_gk = sum(1 for h in played if h.get("computer_points", 0) == 4)
+    # GK bónusz = a flag igaz (nem pontszám == 4)
+    h_gk = sum(1 for h in played if h.get("u_result", {}).get("gk_bonus", False))
+    a_gk = sum(1 for h in played if h.get("c_result", {}).get("gk_bonus", False))
 
     # BTTS-t találta el (van 1 pontos betét)
     h_btts = sum(1 for h in played if h.get("user_btts_correct", False))
