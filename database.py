@@ -48,6 +48,12 @@ class DataLayer:
             "Nottingham Forest":        "Nott'm Forest",
             "Wolverhampton Wanderers":  "Wolves",
             "West Bromwich Albion":     "West Brom",
+            # Régebbi szezonok (2010-2020) csapatai – Understat teljes nevek
+            "Birmingham City":          "Birmingham",
+            "Hull City":                "Hull",
+            "Stoke City":               "Stoke",
+            "Swansea City":             "Swansea",
+            "Wigan Athletic":           "Wigan",
             # A többi csapatnév önmagával egyezik; meghagyjuk a karbantarthatóság miatt
             "Sheffield United": "Sheffield United",
             "Leicester":        "Leicester",
@@ -92,7 +98,7 @@ class DataLayer:
         Idézőjelet duplázza (standard SQL escape), és levágja a vezető/záró
         szóközöket. Ahol lehetséges, használj paraméteres lekérdezést (?) helyette.
         """
-        return name.replace("'", "''").strip()
+        return str(name).replace("'", "''").strip()
 
     # ── Tábla-inicializálás ───────────────────────────────────────────
     def create_tables(self):
@@ -151,7 +157,7 @@ class DataLayer:
                 Date        DATE,
                 Team        TEXT,
                 Opponent    TEXT,
-                Competition TEXT   -- pl. "Premier League", "FA Cup", "Champions League"
+                Competition TEXT   -- pl. "Premier League", "Champions League"
             )
         """)
 
@@ -170,6 +176,21 @@ class DataLayer:
         ]
 
         local_files = {
+            # Történelmi szezonok – Elo-história és ML tanítóhalmaz bővítéséhez.
+            # CSV-k forrása: https://www.football-data.co.uk/mmz4281/ÉÉÉÉ/E0.csv
+            # xG csak 2014/15-től érhető el az Understaton, de az eredmény/lövés
+            # adatok ennél régebbről is használhatók az Elo-építéshez.
+            "2010/2011": "data/10-11.csv",
+            "2011/2012": "data/11-12.csv",
+            "2012/2013": "data/12-13.csv",
+            "2013/2014": "data/13-14.csv",
+            "2014/2015": "data/14-15.csv",
+            "2015/2016": "data/15-16.csv",
+            "2016/2017": "data/16-17.csv",
+            "2017/2018": "data/17-18.csv",
+            "2018/2019": "data/18-19.csv",
+            "2019/2020": "data/19-20.csv",
+            # Jelenlegi szezonok – teljes adat (eredmény + xG)
             "2020/2021": "data/20-21.csv",
             "2021/2022": "data/21-22.csv",
             "2022/2023": "data/22-23.csv",
@@ -182,8 +203,9 @@ class DataLayer:
             if os.path.exists(path):
                 try:
                     df = pd.read_csv(path).copy()
+                    df = df.dropna(subset=["HomeTeam", "AwayTeam"])
                     df["Season"] = season_name
-                    df["Date"]   = pd.to_datetime(df["Date"], dayfirst=True).dt.strftime("%Y-%m-%d")
+                    df["Date"]   = pd.to_datetime(df["Date"], dayfirst=True, format="mixed").dt.strftime("%Y-%m-%d")
                     all_data.append(df[cols].rename(columns={"AS": "AS_"}))
                     print(f"✅ Betöltve: {path} ({len(df)} meccs)")
                 except Exception as e:
@@ -195,17 +217,17 @@ class DataLayer:
         LIVE_URL = "https://www.football-data.co.uk/mmz4281/2627/E0.csv"
         try:
             df_live = pd.read_csv(LIVE_URL).copy()
+            df_live = df_live.dropna(subset=["HomeTeam", "AwayTeam"])
             df_live["Season"] = "2026/2027"
             df_live["Date"]   = pd.to_datetime(df_live["Date"], dayfirst=True)
             all_data.append(df_live[cols].rename(columns={"AS": "AS_"}))
             print(f"✅ 2026/27 élő adat letöltve ({len(df_live)} meccs).")
         except Exception:
-            # Ez normális a szezon kezdete előtt – nem kell hibaüzenet
             print("ℹ️ 2026/27 élő adat még nem érhető el.")
 
         if all_data:
             final_df         = pd.concat(all_data, ignore_index=True)
-            final_df["HxG"]  = None   # xG-t az update_all_xg tölti ki
+            final_df["HxG"]  = None   
             final_df["AxG"]  = None
             with self.lock:
                 self.con.execute("BEGIN TRANSACTION")
@@ -228,7 +250,11 @@ class DataLayer:
         Ha egy szezon nem érhető el, csendesen kihagyja.
         """
         understat   = UnderstatClient()
-        seasons     = ["2020", "2021", "2022", "2023", "2024", "2025"]
+        # xG adatok az Understaton 2014/15-től elérhetők (season="2014" = 2014/15).
+        # A 2010-2013 közötti szezonokhoz nincs Understat xG → azok NULL maradnak,
+        # a modell automatikusan FTHG/FTAG fallbackre vált (poisson.py, logistic.py).
+        seasons     = ["2014", "2015", "2016", "2017", "2018", "2019",
+                       "2020", "2021", "2022", "2023", "2024", "2025"]
         all_xg_data = []
 
         for year in seasons:
@@ -245,7 +271,6 @@ class DataLayer:
                 })
                 all_xg_data.append(row)
             except Exception:
-                # Hálózati hiba vagy hiányzó szezon → kihagyjuk, nem omlik el az app
                 pass
 
         if not all_xg_data:
@@ -253,7 +278,8 @@ class DataLayer:
 
         df_xg = pd.concat(all_xg_data, ignore_index=True)
         df_xg["HomeTeam_Mapped"] = df_xg["HomeTeam_Mapped"].replace(self.team_mapping)
-
+        
+        
         with self.lock:
             df_matches = self.con.execute("SELECT * FROM matches").df()
 
@@ -320,6 +346,15 @@ class DataLayer:
           2. Pandas: utolsó 5/10 meccs gólátlaga csapatonként
           3. Eredmény mentése a league_standings táblába
         """
+        # Bemenetek validálása: season formátuma 'ÉÉÉÉ/ÉÉÉÉ', up_to_date formátuma 'ÉÉÉÉ-HH-NN'.
+        # Ezek soha nem jönnek közvetlen felhasználói szövegbevitelből, de explicit
+        # whitelist-ellenőrzéssel biztosítjuk, hogy nem tartalmaznak SQL-veszélyes karaktereket.
+        import re as _re
+        if not _re.fullmatch(r"\d{4}/\d{4}", season):
+            raise ValueError(f"Érvénytelen szezon formátum: {season!r}")
+        if up_to_date and not _re.fullmatch(r"\d{4}-\d{2}-\d{2}", up_to_date):
+            raise ValueError(f"Érvénytelen dátum formátum: {up_to_date!r}")
+
         date_filter = f"AND Date <= '{up_to_date}'" if up_to_date else ""
 
         # Pure SQL aggregálás – sokkal gyorsabb, mint soronként iterálni
@@ -388,6 +423,7 @@ class DataLayer:
             # Egy lekérdezéssel kihozzuk az összes csapat összes meccsét,
             # majd SQL ablakfüggvénnyel számítjuk a futó gólátlagot.
             # Ez kiváltja a korábbi 20 egyedi lekérdezést + Python ciklust.
+            # season és date_filter értékei feljebb már validálva vannak (regex whitelist)
             avg_sql = f"""
             WITH base AS (
                 -- Minden meccs kétszer jelenik meg: egyszer hazai, egyszer vendég nézőpontból

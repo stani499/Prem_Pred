@@ -61,8 +61,8 @@ def _empirical_stats(
       btts_rate  – float [0,1]: P(BTTS) ≈ P(hazai szerez) × P(vendég szerez)
       over_rates – dict {"1.5": float|None, "2.5": float|None, "3.5": float|None}
     """
-    safe_h = home_team.replace("'", "''")
-    safe_a = away_team.replace("'", "''")
+    safe_h = str(home_team).replace("'", "''")
+    safe_a = str(away_team).replace("'", "''")
 
     # Egyetlen lekérdezés: a két csapat legutóbbi n meccsét kihozzuk egyszerre.
     # A `side` oszlop jelzi, hogy a soron belül melyik csapatról van szó.
@@ -112,6 +112,12 @@ def _empirical_stats(
     # (home_opp és away_matches az ellenfél meccseit reprezentálják).
     h_rows = df[(df["team"] == home_team) & (df["side"].isin(["home", "away_opp"]))].head(n)
     a_rows = df[(df["team"] == away_team) & (df["side"].isin(["away", "home_opp"]))].head(n)
+
+    # Ha valamelyik szűrés üres, azt logoljuk – leggyakoribb ok: csapatnév-eltérés az adatbázisban
+    if h_rows.empty:
+        logging.debug("Empirikus BTTS: hazai csapat ('%s') nem szerepel a szűrt sorokban – fallback 0.65", home_team)
+    if a_rows.empty:
+        logging.debug("Empirikus BTTS: vendég csapat ('%s') nem szerepel a szűrt sorokban – fallback 0.65", away_team)
 
     def scored_rate(rows):
         if len(rows) == 0:
@@ -209,7 +215,7 @@ def build_extended_markets(
       over_under  – { "1.5": {"over": %, "under": %}, "2.5": ..., "3.5": ... }
 
     Súlyok:
-      BTTS      = 60% Poisson + 40% empirikus (csapat saját meccseiből)
+      BTTS      = 70% Poisson + 30% empirikus (csapat saját meccseiből)
       Over/Under = 70% Poisson + 30% empirikus (csapat saját meccseiből)
       Végeredmény = 80% DC-mátrix + 20% H2H empirikus
                     (csak ha ≥3 egymás elleni meccs áll rendelkezésre,
@@ -274,9 +280,9 @@ def build_extended_markets(
         except Exception as e:
             logging.warning("Empirikus végeredmény-ráta hiba: %s", e)
 
-    # ── BTTS: 60% Poisson + 40% empirikus ─────────────────────────────
+    # ── BTTS: 70% Poisson + 30% empirikus ─────────────────────────────
     if emp_btts is not None:
-        btts_yes = 0.60 * poisson_btts + 0.40 * emp_btts
+        btts_yes = 0.70 * poisson_btts + 0.30 * emp_btts
     else:
         btts_yes = poisson_btts
     btts_yes = max(0.0, min(1.0, btts_yes))
@@ -294,8 +300,8 @@ def build_extended_markets(
             "under": round((1.0 - final) * 100, 1),
         }
 
-    # ── Pontos végeredmény: 80% DC-mátrix + 20% empirikus simítás ────
-    EMPIRICAL_WEIGHT = 0.20
+    # ── Pontos végeredmény: 100% DC-mátrix (kikapcsoljuk a H2H torzítást) ────
+    EMPIRICAL_WEIGHT = 0.0
     flat = []
     for h in range(max_goals + 1):
         for a in range(max_goals + 1):
@@ -349,21 +355,43 @@ class RookieTeamHandler:
         self._promoted_cache: dict = {}   # { season: (avg_scored, avg_conceded) }
         self._relegated_cache: tuple | None = None
 
-    def get_relegated_baseline(self) -> tuple[float, float]:
+    def get_relegated_baseline(self, current_season: str = None) -> tuple[float, float]:
         """
-        Az előző szezon leggyengébb csapatának gólátlagát adja vissza
-        (lő / kap), hogy a kiesett és visszatért csapatok predikciója
-        reális legyen.
+        Az aktuális szezon ELŐTTI szezon leggyengébb csapatának gólátlagát
+        adja vissza (lő / kap), hogy a kiesett és visszatért csapatok
+        predikciója reális legyen.
+
+        JAVÍTÁS: korábban mindig a DB-ben lévő utolsó szezont nézte,
+        ami aszimmetriát okozott: a get_promoted_baseline() 3 évre visszament,
+        a relegated viszont mindig a DB legfrissebb szezonját vette – ha az
+        a DB-frissítés előtt az előző szezon volt, helyes; utána az aktuális,
+        ami tévesen az éppen folyó szezon kieső csapatait adta volna vissza.
+        Most explicit módon az előző PL-szezont kérdezi le.
+
         Visszatér: (avg_scored, avg_conceded)
         """
-        query = """
-        WITH last_season AS (SELECT MAX(Season) AS max_s FROM matches),
-        all_results AS (
+        if current_season is None:
+            current_season = _current_season()
+
+        # Cache-kulcs a szezonra
+        cache_key = f"relegated_{current_season}"
+        if cache_key in self._promoted_cache:
+            return self._promoted_cache[cache_key]
+
+        try:
+            parts       = current_season.split("/")
+            prev_season = f"{int(parts[0]) - 1}/{int(parts[1]) - 1}"
+        except Exception:
+            logging.warning("get_relegated_baseline: nem értelmezhető szezon '%s'", current_season)
+            return (0.9, 1.6)
+
+        query = f"""
+        WITH all_results AS (
             SELECT HomeTeam AS Team, FTHG AS GF, FTAG AS GA
-            FROM matches WHERE Season = (SELECT max_s FROM last_season)
+            FROM matches WHERE Season = '{prev_season}'
             UNION ALL
             SELECT AwayTeam, FTAG, FTHG
-            FROM matches WHERE Season = (SELECT max_s FROM last_season)
+            FROM matches WHERE Season = '{prev_season}'
         ),
         team_stats AS (
             SELECT Team,
@@ -377,17 +405,18 @@ class RookieTeamHandler:
         ORDER BY pts ASC
         LIMIT 1
         """
-        if self._relegated_cache is not None:
-            return self._relegated_cache
         try:
             df = self.db.execute_query(query)
             if not df.empty:
-                self._relegated_cache = float(df.iloc[0]["avg_s"]), float(df.iloc[0]["avg_c"])
-                return self._relegated_cache
+                result = float(df.iloc[0]["avg_s"]), float(df.iloc[0]["avg_c"])
+                self._promoted_cache[cache_key] = result
+                return result
         except Exception as e:
             logging.warning("get_relegated_baseline hiba: %s", e)
-        self._relegated_cache = (0.9, 1.6)
-        return self._relegated_cache
+
+        result = (0.9, 1.6)
+        self._promoted_cache[cache_key] = result
+        return result
 
     def get_promoted_baseline(self, current_season: str = None) -> tuple[float, float]:
         """
@@ -426,7 +455,7 @@ class RookieTeamHandler:
                 if not rookies:
                     continue
 
-                safe_list = ",".join([f"'{t.replace(chr(39), chr(39)*2)}'" for t in rookies])
+                safe_list = ",".join([f"'{t.replace(chr(39), chr(39)*2)}'" for t in rookies if isinstance(t, str)])
                 df = self.db.execute_query(f"""
                     SELECT HomeTeam AS Team, FTHG AS GF, FTAG AS GA
                     FROM matches WHERE Season='{season}' AND HomeTeam IN ({safe_list})
@@ -465,12 +494,15 @@ class RookieTeamHandler:
         """
         if current_season is None:
             current_season = _current_season()
-        safe = team.replace("'", "''")
+        safe = str(team).replace("'", "''")
         try:
             parts       = current_season.split("/")
             prev_season = f"{int(parts[0]) - 1}/{int(parts[1]) - 1}"
         except Exception:
-            prev_season = "2025/2026"
+            # Ha a season string nem értelmezhető, nem tudunk dönteni →
+            # inkább False (nem újonc), mint hogy tévesen rookienak minősítsük
+            logging.warning("is_rookie: nem értelmezhető szezon '%s', újonc-detekció kihagyva", current_season)
+            return False
 
         try:
             df = self.db.execute_query(
@@ -520,7 +552,14 @@ class PredictionEngine:
               (nincs elég meccstörténet a ML-modellekhez).
     """
 
-    CURRENT_SEASON       = _current_season()
+    # CURRENT_SEASON szándékosan NEM osztályváltozó:
+    # ha az alkalmazás szezoncserén ível át (pl. júniustól augusztus 22-ig fut),
+    # a befagyasztott osztályváltozó még mindig a régi szezont használná.
+    # A property minden hívásnál frissen számolja ki az aktuális szezont.
+    @property
+    def CURRENT_SEASON(self) -> str:
+        return _current_season()
+
     HOME_ADVANTAGE       = 1.05   # hazai pálya előnye (5%)
     ROOKIE_ELO           = PROMOTED_RATING  # elo.py-ból importálva – egy helyen definiált
     LEAGUE_AVG_SCORED    = 1.40   # Liga-átlag: lőtt gól/meccs
@@ -582,7 +621,7 @@ class PredictionEngine:
         if algorithm == "Poisson (Matematikai)":
             res = poisson_res
 
-        elif algorithm in ["Logisztikus Regresszió", "XGBoost", "XGBoost (Béta)", "Hibrid (Profi)"]:
+        elif algorithm in ["Logisztikus Regresszió", "XGBoost", "Hibrid (Profi)"]:
             elo_h    = self.ROOKIE_ELO if h_rook else self.elo.get_rating(home_team, stats_date)
             elo_a    = self.ROOKIE_ELO if a_rook else self.elo.get_rating(away_team, stats_date)
             elo_info = {"h": elo_h, "a": elo_a}
@@ -616,7 +655,8 @@ class PredictionEngine:
                     # Hibrid: XGBoost + Logisztikus + Poisson súlyozott átlaga
                     xgb_raw = self.xgb.predict(
                         home_team, away_team,
-                        date=stats_date, elo_info=elo_info, poisson_result=poisson_res
+                        date=stats_date, elo_info=elo_info, poisson_result=poisson_res,
+                        season=self.CURRENT_SEASON,
                     )
                     log_raw = self.logistic.predict(
                         home_team, away_team, date=stats_date, elo_info=elo_info
@@ -630,7 +670,7 @@ class PredictionEngine:
                     # a súlyozott átlag is 0–100 skálán marad, és ~100-ra összegez.
                     # Felesleges / helytelen volt total-lal osztani: az 55.3-ból
                     # 0.553 lett, ami 0.5%-ként jelent meg a UI-on.
-                    w_xgb, w_log, w_poi = 0.50, 0.30, 0.20
+                    w_xgb, w_log, w_poi = 0.30, 0.55, 0.15
                     h_p = w_xgb * xgb_raw.get("home_win_prob", 33.3) + w_log * log_raw.get("home_win_prob", 33.3) + w_poi * poisson_res.get("home_win_prob", 33.3)
                     d_p = w_xgb * xgb_raw.get("draw_prob",     33.3) + w_log * log_raw.get("draw_prob",     33.3) + w_poi * poisson_res.get("draw_prob",     33.3)
                     a_p = w_xgb * xgb_raw.get("away_win_prob", 33.3) + w_log * log_raw.get("away_win_prob", 33.3) + w_poi * poisson_res.get("away_win_prob", 33.3)
@@ -656,7 +696,8 @@ class PredictionEngine:
                     # XGBoost vagy XGBoost (Béta)
                     raw = self.xgb.predict(
                         home_team, away_team,
-                        date=stats_date, elo_info=elo_info, poisson_result=poisson_res
+                        date=stats_date, elo_info=elo_info, poisson_result=poisson_res,
+                        season=self.CURRENT_SEASON,
                     )
 
                 res = self._format_ml_result(raw, poisson_res)
@@ -673,8 +714,30 @@ class PredictionEngine:
 
         # ── Kibővített piacok hozzáfűzése ─────────────────────────────
         if res:
-            home_exp = poisson_res.get("home_exp", 1.2) if poisson_res else 1.2
-            away_exp = poisson_res.get("away_exp", 1.2) if poisson_res else 1.2
+            # 1. Lekérjük a Poisson által várt ÖSSZES gólt a meccsen
+            base_h_exp = poisson_res.get("home_exp", 1.2) if poisson_res else 1.2
+            base_a_exp = poisson_res.get("away_exp", 1.2) if poisson_res else 1.2
+            total_exp = base_h_exp + base_a_exp
+
+            # 2. Ha ML algoritmust használunk, igazítsuk a várható gólokat az AI százalékaihoz!
+            if algorithm != "Poisson (Matematikai)":
+                h_prob = res.get("home_win_prob", 33.3)
+                a_prob = res.get("away_win_prob", 33.3)
+                prob_sum = h_prob + a_prob
+                
+                if prob_sum > 0:
+                    # A várható gólokat újraosztjuk aszerint, hogy az ML modell kit tart esélyesebbnek
+                    home_exp = total_exp * (h_prob / prob_sum)
+                    away_exp = total_exp * (a_prob / prob_sum)
+                else:
+                    home_exp, away_exp = base_h_exp, base_a_exp
+            else:
+                home_exp, away_exp = base_h_exp, base_a_exp
+
+            # 3. Biztosítjuk, hogy a gólok formátuma megfelelő legyen
+            home_exp = max(0.1, round(home_exp, 2))
+            away_exp = max(0.1, round(away_exp, 2))
+
             res["home_exp"] = home_exp
             res["away_exp"] = away_exp
 
@@ -702,7 +765,7 @@ class PredictionEngine:
             )
             if res is None:
                 # Ha valamiért nincs adat, kiesett-baseline
-                scored, conceded = self.rookie.get_relegated_baseline()
+                scored, conceded = self.rookie.get_relegated_baseline(self.CURRENT_SEASON)
                 res = self.poisson.calculate_with_prior(
                     home_team, away_team,
                     scored * self.HOME_ADVANTAGE, conceded

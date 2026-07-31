@@ -1,0 +1,11 @@
+# Virtuális környezet venv/
+# Python Gyorsítótár 
+__pycache__/
+*.py[cod]
+
+#Adatbázisok és helyi adatfájlok
+*.sqlite3
+*.db
+data/
+output/
+exports/
