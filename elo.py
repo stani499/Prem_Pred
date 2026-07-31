@@ -62,7 +62,7 @@ class EloManager:
             self._built = True
 
         df = self.db.execute_query(
-            "SELECT HomeTeam, AwayTeam, FTR, Date FROM matches ORDER BY Date ASC"
+            "SELECT HomeTeam, AwayTeam, FTR, Date, Season FROM matches ORDER BY Date ASC"
         )
 
         if df.empty:
@@ -77,7 +77,7 @@ class EloManager:
         all_teams    = pd.concat([df["HomeTeam"], df["AwayTeam"]]).unique()
         seen_teams: set[str] = set()   # Csapatok akik már legalább egy meccset játszottak
         current: dict[str, float] = {}
-
+        last_season_played: dict[str, str] = {}
         # Első menet: meghatározzuk melyik csapat "újonc" az első megjelenésekor
         # Egy csapat újoncnak számít, ha az adatbázisban az első meccse előtt
         # egyetlen korábbi meccsben sem szerepelt (sem hazai, sem vendégként).
@@ -87,8 +87,11 @@ class EloManager:
         # az azt követő szezonokban belépő új csapatok 1380-ról.
         first_season_teams: set[str] = set()
         if not df.empty:
-            first_season = str(df.iloc[0]["Date"])[:4]  # Az adatbázis legelső évének csapatai
-            first_season_df = df[df["Date"].astype(str).str[:4] == first_season]
+            # Season-label alapján szűrünk (pl. "2010/2011"), nem év szerint.
+            # Év szerinti szűrésnél a 2010/11-es szezon januári meccsei (2011-es dátummal)
+            # kiestek volna, és az érintett csapatok PROMOTED_RATING-et kaptak volna tévesen.
+            first_season_label = df.iloc[0]["Season"]
+            first_season_df    = df[df["Season"] == first_season_label]
             first_season_teams = set(
                 pd.concat([first_season_df["HomeTeam"], first_season_df["AwayTeam"]]).unique()
             )
@@ -97,7 +100,16 @@ class EloManager:
             current[team] = DEFAULT_RATING if team in first_season_teams else PROMOTED_RATING
 
         for _, row in df.iterrows():
-            home, away, date = row["HomeTeam"], row["AwayTeam"], row["Date"]
+            home, away, date, season = row["HomeTeam"], row["AwayTeam"], row["Date"], row["Season"]
+
+            curr_year = int(str(season)[:4])
+            for team in (home, away):
+                if team in last_season_played:
+                    prev_year = int(str(last_season_played[team])[:4])
+                    if curr_year - prev_year > 1:
+                        # Ha kihagyott legalább egy évet, visszaesik újonc szintre
+                        current[team] = max(current[team] - 150.0, PROMOTED_RATING)
+                last_season_played[team] = season
 
             # Meccs ELŐTTI értékeket mentjük a history-ba
             self.history[f"{date}_{home}"] = current.get(home, PROMOTED_RATING)
@@ -123,22 +135,18 @@ class EloManager:
     def get_rating(self, team: str, date: str | None = None) -> float:
         """
         Visszaadja egy csapat Elo-értékét.
-
-        Args:
-            team : csapat neve
-            date : ha meg van adva, a meccs előtti értéket adja vissza
-                   (history-ból); ha None, a legfrissebb értéket
-
-        Returns:
-            Elo-pontszám (float), ismeretlen csapatnál DEFAULT_RATING
         """
         if not self._built:
             self.build_history()
 
         if date:
-            # Ha a history-ban nincs meg: újonc csapat → PROMOTED_RATING
-            return self.history.get(f"{date}_{team}", PROMOTED_RATING)
-        # Ha a ratings-ban sincs: szintén újonc → PROMOTED_RATING
+            key = f"{date}_{team}"
+            if key in self.history:
+                return self.history[key]
+            # ÚJ: Ha jövőbeli (élő) dátumot kapunk, a legfrissebb aktuális értéket adjuk vissza!
+            if team in self.ratings:
+                return self.ratings[team]
+
         return self.ratings.get(team, PROMOTED_RATING)
 
     # ──────────────────────────────────────────────────────────

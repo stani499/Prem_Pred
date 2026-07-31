@@ -321,6 +321,91 @@ def render_match_card(lp: dict) -> None:
             </div>
         </div>
     """, unsafe_allow_html=True)
+    
+def render_prediction_header(
+    fid: str, 
+    date_str: str, 
+    time_str: str, 
+    tipped_badge_html: str, 
+    h_logo_html: str, 
+    home_team: str, 
+    a_logo_html: str, 
+    away_team: str, 
+    btn_label: str
+):
+    """Rendereli a predikciós oldal egyedi mérkőzés fejlécét."""
+    
+    html_content = f"""
+    <style>
+    div[data-testid="stButton"] button[kind="secondary"]#btn_{fid},
+    div[data-testid="column"] div[data-testid="stButton"]:has(button:contains("{btn_label}")) button {{
+        margin-top: 0 !important;
+        border-radius: 0 0 16px 16px !important;
+    }}
+    div[data-testid="stButton"]:has(button[data-testid="tip_open_{fid}"]) button,
+    button[data-testid="tip_open_{fid}"] {{
+        border-radius: 0 0 16px 16px !important;
+        margin-top: 0 !important;
+        border-top: 1px solid rgba(108,63,197,0.5) !important;
+    }}
+    </style>
+    
+    <div style="
+        background: linear-gradient(160deg, #1c1240 0%, #110c28 100%);
+        border: 1px solid rgba(108,63,197,0.38);
+        border-bottom: none;
+        border-radius: 18px 18px 0 0;
+        padding: 18px 16px 16px;
+        box-shadow: 0 6px 28px rgba(0,0,0,0.45);
+    ">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
+            <span style="
+                font-size:12px;color:#8877bb;
+                background:rgba(108,63,197,0.12);border:1px solid rgba(108,63,197,0.22);
+                border-radius:8px;padding:3px 10px;letter-spacing:0.5px;font-weight:600;
+            ">📅 {date_str} {time_str}</span>
+            {tipped_badge_html}
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:10px;">
+                <div style="
+                    width:72px;height:72px;
+                    background:rgba(255,255,255,0.04);
+                    border:1px solid rgba(108,63,197,0.2);
+                    border-radius:50%;
+                    display:flex;align-items:center;justify-content:center;
+                    padding:6px;
+                ">{h_logo_html}</div>
+                <span style="
+                    font-family:'Space Grotesk',sans-serif;
+                    font-weight:700;font-size:14px;color:#fff;
+                    text-align:center;line-height:1.25;
+                ">{home_team}</span>
+            </div>
+            <div style="
+                background:rgba(108,63,197,0.22);border:1px solid rgba(108,63,197,0.4);
+                border-radius:10px;padding:6px 14px;
+                font-weight:700;color:#9b59f5;font-size:13px;flex-shrink:0;
+            ">VS</div>
+            <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:10px;">
+                <div style="
+                    width:72px;height:72px;
+                    background:rgba(255,255,255,0.04);
+                    border:1px solid rgba(108,63,197,0.2);
+                    border-radius:50%;
+                    display:flex;align-items:center;justify-content:center;
+                    padding:6px;
+                ">{a_logo_html}</div>
+                <span style="
+                    font-family:'Space Grotesk',sans-serif;
+                    font-weight:700;font-size:14px;color:#fff;
+                    text-align:center;line-height:1.25;
+                ">{away_team}</span>
+            </div>
+        </div>
+    </div>
+    """
+    st.markdown(html_content, unsafe_allow_html=True)
 
 
 def render_extended_markets(res: dict) -> None:
@@ -711,7 +796,6 @@ def render_tipping_match_card(
         prof             : felhasználói profil dict
         save_profile_func: profil mentő függvény
         predictor        : Predictor objektum (opcionális, modell kártyákhoz)
-        algo             : megjelenített algoritmus neve
     """
     home, away = fx["home"], fx["away"]
     h_b64 = logo_b64(home)
@@ -819,8 +903,8 @@ def render_tipping_match_card(
             ext      = p.get("extended", {})
             scores   = ext.get("top_scores", [])
             top_sc   = scores[0]["score"] if scores else ""
-            btts_yes = ext.get("btts", {}).get("yes", 0) if isinstance(ext.get("btts"), dict) else ext.get("btts_yes", 0)
-            ou_over  = ext.get("over_under", {}).get("over_25", 0)
+            btts_yes = ext.get("btts_yes", 0)  # build_extended_markets() "btts_yes" kulcsot ad vissza
+            ou_over  = ext.get("over_under", {}).get("2.5", {}).get("over", 0)  # over_under["2.5"]["over"]
             return hw, dw, aw, top_sc, float(btts_yes), float(ou_over)
 
         c1, c2, c3, c4 = st.columns(4, gap="small")
@@ -958,7 +1042,7 @@ def render_tipping_match_card(
                     unsafe_allow_html=True,
                 )
                 home_goals = st.number_input(
-                    "Hazai", min_value=0, max_value=20, value=1, step=1,
+                    "Hazai", min_value=0, max_value=20, value=0, step=1,
                     key=f"hg_{form_key}", label_visibility="collapsed",
                 )
             with s_sep:

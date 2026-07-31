@@ -3,7 +3,7 @@ xgboost.py
 ==========
 XGBoost + LightGBM ensemble modell Premier League meccsek előrejelzéséhez.
 
-Feature-ök (13 db):
+Feature-ök (16 db):
   1–2.  xG-támadás vs. védelem különbség (hazai, vendég)
   3–6.  Forma, xG-generálás, gólengedés, lövéspontosság különbsége
   7.    Poisson-alapú xPts különbség
@@ -12,6 +12,9 @@ Feature-ök (13 db):
   10–11. Hazai forma csak hazai meccsekből / vendég forma csak vendég meccsekből
   12.   Logaritmikus pihenőnap-különbség
   13.   Szezonos pontszám különbség
+  14.   Hazai csapat döntetlen aránya (utolsó 10 meccs)
+  15.   Vendég csapat döntetlen aránya (utolsó 10 meccs)
+  16.   H2H döntetlen arány (egymás elleni historikus)
 
 Architektúra:
   - XGBoost alap, isotonic kalibrációval
@@ -115,6 +118,10 @@ class XGBoostModel:
         "away_form_pts",      # csak vendég meccsekből
         "log_rest_days_diff",
         "season_pts_diff",
+        "xg_era",             # 0 = 2014–2016 visszaszámolt xG, 1 = 2017+ live tracking
+        "home_draw_rate",     # hazai csapat döntetlen aránya (utolsó 10 meccs)
+        "away_draw_rate",     # vendég csapat döntetlen aránya (utolsó 10 meccs)
+        "h2h_draw_rate",      # egymás elleni döntetlenek aránya
     ]
 
     def __init__(self, db, use_ensemble: bool = True):
@@ -200,7 +207,7 @@ class XGBoostModel:
                   goals_conceded, last_match_date)
             vagy None ha nincs adat
         """
-        safe_team = team.replace("'", "''")
+        safe_team = str(team).replace("'", "''")
 
         if home_only:
             loc_filter = f"HomeTeam = '{safe_team}'"
@@ -267,8 +274,9 @@ class XGBoostModel:
         +1 = hazai győzelem, -1 = vendég győzelem, 0 = döntetlen.
         Normalizálva a meccstszámmal; 0.0 ha nincs előzmény.
         """
-        h = home_team.replace("'", "''")
-        a = away_team.replace("'", "''")
+        h = str(home_team).replace("'", "''")
+        a = str(away_team).replace("'", "''")
+                
         df = self.db.execute_query(f"""
             SELECT HomeTeam, AwayTeam, FTR FROM matches
             WHERE ((HomeTeam = '{h}' AND AwayTeam = '{a}')
@@ -295,9 +303,47 @@ class XGBoostModel:
     #  Segéd: Szezonos pontszám
     # ──────────────────────────────────────────────────────────
 
+    def _get_draw_rate(self, team: str, date: str, n_games: int = 10) -> float:
+        """
+        Az utolsó N meccsből számított döntetlen arány (0.0–1.0).
+        Ha nincs elég adat, liga-átlagos ~0.25 priort ad vissza.
+        """
+        safe_team = str(team).replace("'", "''")
+        df = self.db.execute_query(f"""
+            SELECT FTR FROM matches
+            WHERE (HomeTeam = '{safe_team}' OR AwayTeam = '{safe_team}')
+              AND Date < '{date}'
+            ORDER BY Date DESC
+            LIMIT {n_games}
+        """)
+        if df.empty:
+            return 0.25
+        return float((df["FTR"] == "D").sum()) / len(df)
+
+    def _get_h2h_draw_rate(
+        self, home_team: str, away_team: str, date: str, n_games: int = 10
+    ) -> float:
+        """
+        Az egymás elleni meccsek döntetlen aránya (0.0–1.0).
+        Ha nincs H2H előzmény, liga-átlag priort (0.25) ad vissza.
+        """
+        h = str(home_team).replace("'", "''")
+        a = str(away_team).replace("'", "''")
+        df = self.db.execute_query(f"""
+            SELECT FTR FROM matches
+            WHERE ((HomeTeam = '{h}' AND AwayTeam = '{a}')
+                OR (HomeTeam = '{a}' AND AwayTeam = '{h}'))
+              AND Date < '{date}'
+            ORDER BY Date DESC
+            LIMIT {n_games}
+        """)
+        if df.empty:
+            return 0.25
+        return float((df["FTR"] == "D").sum()) / len(df)
+
     def _get_season_points(self, team: str, date: str) -> int:
         """Az aktuális szezonban szerzett pontok száma a meccs előtt."""
-        safe_team    = team.replace("'", "''")
+        safe_team    = str(team).replace("'", "''")
         str_date     = str(date)
         year         = int(str_date[:4])
         month        = int(str_date[5:7])
@@ -323,7 +369,7 @@ class XGBoostModel:
         """Delegál a modul-szintű is_promoted_team()-hez (egy implementáció)."""
         return is_promoted_team(self.db, team, season)
 
-    def _get_prev_season_avg(self, team: str) -> dict:
+    def _get_prev_season_avg(self, team: str, current_season: str | None = None) -> dict:
         """
         Ha egy csapat még nem játszott az aktuális szezonban,
         az előző szezon átlagos gólstatisztikáját adja vissza fallback-ként.
@@ -331,13 +377,20 @@ class XGBoostModel:
         JAVÍTÁS: Újonc/feljutott csapatoknál (akik az előző PL szezonban nem szerepeltek)
         kifejezetten gyenge ROOKIE_FALLBACK értékeket adunk vissza, hogy ne legyenek
         mesterségesen erősek a ligaátlag-szintű fallback miatt.
+
+        Args:
+            current_season : a meccs szezónja ('ÉÉÉÉ/ÉÉÉÉ'). Ha None, a live szezont
+                             használja – csak predikciónál helyes. Tanításnál mindig
+                             a meccs szezonját kell átadni, különben egy 2021-es
+                             bennmaradó csapat tévesen ROOKIE_FALLBACK-et kaphat.
         """
-        import datetime as _dt
-        now            = _dt.datetime.now()
-        current_season = f"{now.year}/{now.year + 1}" if now.month >= 7 else f"{now.year - 1}/{now.year}"
+        if current_season is None:
+            import datetime as _dt
+            now            = _dt.datetime.now()
+            current_season = f"{now.year}/{now.year + 1}" if now.month >= 7 else f"{now.year - 1}/{now.year}"
         parts          = current_season.split("/")
         prev_season    = f"{int(parts[0]) - 1}/{int(parts[1]) - 1}"
-        safe_team      = team.replace("'", "''")
+        safe_team      = str(team).replace("'", "''")
 
         # Ha az előző szezonban sem szerepelt a PL-ben → újonc, gyenge prior
         if self._is_promoted_team(team, current_season):
@@ -367,20 +420,35 @@ class XGBoostModel:
         date: str,
         elo_info: dict | None = None,
         season_pts_override: tuple[int, int] | None = None,
+        season: str = "2025/2026",
     ) -> list | None:
         """
-        13 feature-t számít a meccs bemeneti jellemzéséhez.
+        14 feature-t számít a meccs bemeneti jellemzéséhez.
         Ismeretlen csapatoknál ROOKIE_FALLBACK értékeket alkalmaz.
+
+        Args:
+            season : a meccs szezónja. A Poisson liga-átlag számításhoz és az újonc-
+                     detektáláshoz egyaránt szükséges – tanításnál kötelező átadni,
+                     különben minden sor 2025/2026 defaultot kap.
 
         Returns:
             list[float] (nan/inf helyett 0.0), vagy None hiba esetén
         """
+        # NaN/float guard: régebbi CSV-kben előfordulhat üres csapatnév cella
+        if not isinstance(home_team, str) or not isinstance(away_team, str):
+            return None
+        home_team = home_team.strip()
+        away_team = away_team.strip()
+        if not home_team or not away_team:
+            return None
+
         # Általános rolling stats (10 meccs, minden helyszín)
         # Ha nincs adat (újonc/szezon eleje), _get_prev_season_avg ad intelligens prior-t:
         # - feljutott csapatnál: ROOKIE_FALLBACK (gyenge)
         # - bennmaradónál: előző szezon saját statisztikája
-        h_stats = self._get_rolling_stats(home_team, date) or self._get_prev_season_avg(home_team)
-        a_stats = self._get_rolling_stats(away_team, date) or self._get_prev_season_avg(away_team)
+        # JAVÍTÁS: season átadva, hogy helyes szezont vizsgáljon újonc-detektálásnál
+        h_stats = self._get_rolling_stats(home_team, date) or self._get_prev_season_avg(home_team, current_season=season)
+        a_stats = self._get_rolling_stats(away_team, date) or self._get_prev_season_avg(away_team, current_season=season)
 
         # Helyszín-specifikus forma (5 meccs, csak hazai ill. vendég)
         h_home_stats = self._get_rolling_stats(home_team, date, n_games=5, home_only=True)
@@ -394,7 +462,10 @@ class XGBoostModel:
         a_acc    = a_stats["shots_on_target"] / (a_stats["shots"] + 0.1)
 
         # Poisson-alapú várható pontok
-        p_res = self.poisson.calculate(home_team, away_team, up_to_date=date)
+        # JAVÍTÁS: season átadva – korábban mindig 2025/2026 defaultolt, ami téves
+        # liga-átlagot adott a korábbi szezonok tanítósorainál (pl. 2021/2022 meccs
+        # 2025/2026 ligaátlaggal számolt xPts-t kapott).
+        p_res = self.poisson.calculate(home_team, away_team, season=season, up_to_date=date)
         if p_res:
             h_xpts = (p_res["home_win_prob"] / 100 * 3) + (p_res["draw_prob"] / 100)
             a_xpts = (p_res["away_win_prob"] / 100 * 3) + (p_res["draw_prob"] / 100)
@@ -426,6 +497,11 @@ class XGBoostModel:
             season_pts_h = self._get_season_points(home_team, str_date)
             season_pts_a = self._get_season_points(away_team, str_date)
 
+        # Draw-specifikus feature-ök
+        home_draw_rate = self._get_draw_rate(home_team, str_date)
+        away_draw_rate = self._get_draw_rate(away_team, str_date)
+        h2h_draw_rate  = self._get_h2h_draw_rate(home_team, away_team, str_date)
+
         raw_row = [
             h_stats["xg_gen"]        - a_stats["xg_con"],   # h_xg_attack_vs_a_def
             a_stats["xg_gen"]        - h_stats["xg_con"],   # a_xg_attack_vs_h_def
@@ -440,6 +516,9 @@ class XGBoostModel:
             away_form_pts,                                  # away_form_pts
             log_rest_diff,                                  # log_rest_days_diff
             season_pts_h - season_pts_a,                   # season_pts_diff
+            home_draw_rate,                                 # home_draw_rate
+            away_draw_rate,                                 # away_draw_rate
+            h2h_draw_rate,                                  # h2h_draw_rate
         ]
 
         # Nan/inf → 0.0
@@ -450,7 +529,7 @@ class XGBoostModel:
 
     def _get_last_match_date(self, team: str, before_date: str) -> str | None:
         """Az utolsó lejátszott meccs dátuma (all_fixtures táblából, kupákat is beleértve)."""
-        safe_team = team.replace("'", "''")
+        safe_team = str(team).replace("'", "''")
         try:
             df = self.db.execute_query(f"""
                 SELECT Date FROM all_fixtures
@@ -467,9 +546,9 @@ class XGBoostModel:
         if pd.isnull(last_date) or last_date is None:
             return DEFAULT_REST_DAYS
         try:
-            return max(
-                (pd.to_datetime(ref_date).date() - pd.to_datetime(last_date).date()).days, 0
-            )
+            days = (pd.to_datetime(ref_date).date() - pd.to_datetime(last_date).date()).days
+            # JAVÍTÁS: Maximalizáljuk 30 napban, hogy a több éve kiesett csapatok ne kapjanak torz feature-t
+            return min(max(days, 0), 30)
         except Exception:
             return DEFAULT_REST_DAYS
 
@@ -554,6 +633,7 @@ class XGBoostModel:
                 row = self.build_feature_row(
                     h_team, a_team, date,
                     season_pts_override=(season_pts_h, season_pts_a),
+                    season=str(match.get("Season", "2025/2026")),
                 )
                 if row and np.all(np.isfinite(row)):
                     features.append(row)
@@ -617,30 +697,35 @@ class XGBoostModel:
             verbose=False,
         )
 
-        # LightGBM
+        # LightGBM – Optuna hangolással, hogy egyenrangú versenytárs legyen az XGB-vel
         if self.use_ensemble:
+            if tune_hyperparams and OPTUNA_AVAILABLE:
+                print("LightGBM Optuna hangolás...")
+                best_lgb_params = self._optuna_tune_lgb(X_train, y_train, X_val, y_val)
+            else:
+                best_lgb_params = {
+                    "learning_rate": 0.015, "num_leaves": 63, "max_depth": 6,
+                    "min_data_in_leaf": 15, "feature_fraction": 0.8,
+                    "bagging_fraction": 0.8, "bagging_freq": 5,
+                }
+
             print("LightGBM tanítása...")
-            lgb_train = lgb.Dataset(X_train, label=y_train)
-            lgb_val   = lgb.Dataset(X_val,   label=y_val, reference=lgb_train)
+            lgb_train_ds = lgb.Dataset(X_train, label=y_train)
+            lgb_val_ds   = lgb.Dataset(X_val,   label=y_val, reference=lgb_train_ds)
             lgb_params = {
                 "objective": "multiclass", "num_class": 3, "metric": "multi_logloss",
-                "learning_rate": 0.02,     "num_leaves": 31, "max_depth": 5,
-                "min_data_in_leaf": 20,    "feature_fraction": 0.8,
-                "bagging_fraction": 0.8,   "bagging_freq": 5,
-                "verbose": -1,             "seed": 42,
+                "verbose": -1, "seed": 42,
+                **best_lgb_params,
             }
             self.lgb_model = lgb.train(
-                lgb_params, lgb_train,
-                num_boost_round=300,
-                valid_sets=[lgb_val],
-                callbacks=[lgb.early_stopping(30, verbose=False)],
+                lgb_params, lgb_train_ds,
+                num_boost_round=600,
+                valid_sets=[lgb_val_ds],
+                callbacks=[lgb.early_stopping(40, verbose=False)],
             )
 
-            print("Ensemble súlyok optimalizálása...")
-            self.ensemble_w = self._optimize_ensemble_weights(X_cal, y_cal)
-            print(f"Ensemble: XGB={self.ensemble_w[0]:.3f} / LGB={self.ensemble_w[1]:.3f}")
-
-        # Kalibráció
+        # Kalibráció – XGB ELŐBB kalibrálódik, UTÁNA optimalizálunk ensemble súlyt
+        # Ez biztosítja hogy az optimizer ugyanazt a kalibrált XGB-t látja mint a predikció
         print("Valószínűség-kalibráció (isotonic)...")
         self.calibrator = None
         try:
@@ -655,6 +740,12 @@ class XGBoostModel:
                 self.calibrator = calib
             except Exception as e:
                 print(f"Kalibráció kihagyva: {e}")
+
+        # Ensemble súlyok – kalibrált XGB vs nyers LGB, fair korlátokkal
+        if self.use_ensemble and self.lgb_model is not None:
+            print("Ensemble súlyok optimalizálása (kalibrált XGB alapján)...")
+            self.ensemble_w = self._optimize_ensemble_weights(X_cal, y_cal)
+            print(f"Ensemble: XGB={self.ensemble_w[0]:.3f} / LGB={self.ensemble_w[1]:.3f}")
 
         self._save()
         self._evaluate(X_cal, y_cal)
@@ -671,10 +762,20 @@ class XGBoostModel:
         """
         L-BFGS-B optimalizálással megkeresi a log-loss-t minimalizáló
         XGB/LGB keverési arányt a kalibrációs halmazon.
+
+        FONTOS: a kalibrált XGB valószínűségeit használja (nem a nyers predict_proba-t),
+        mert a predikcióban is a kalibrált változat fut – így fair az összehasonlítás.
+        Minimum 30% XGB súly: megakadályozza hogy az optimizer teljesen kiszorítsa
+        az XGB-t pusztán a kalibrációs halmaz véletlenjei alapján.
         """
         from sklearn.metrics import log_loss as sk_log_loss
 
-        xgb_proba = self.xgb_model.predict_proba(X_cal)
+        # Kalibrált XGB – ugyanaz mint predikcióban
+        xgb_proba = (
+            self.calibrator.predict_proba(X_cal)
+            if self.calibrator
+            else self.xgb_model.predict_proba(X_cal)
+        )
         lgb_raw   = self.lgb_model.predict(X_cal)
         lgb_proba = lgb_raw if len(lgb_raw.shape) > 1 else lgb_raw.reshape(-1, 3)
 
@@ -684,13 +785,66 @@ class XGBoostModel:
             blended /= blended.sum(axis=1, keepdims=True)
             return sk_log_loss(y_cal, blended)
 
-        result = minimize(objective, x0=[0.6], bounds=[(0.1, 0.9)], method="L-BFGS-B")
+        # Korlát: XGB minimum 30%, maximum 70% – fair verseny, nem totális kiszorítás
+        result = minimize(objective, x0=[0.5], bounds=[(0.30, 0.70)], method="L-BFGS-B")
         w_xgb  = float(result.x[0])
         return (round(w_xgb, 4), round(1.0 - w_xgb, 4))
 
     # ──────────────────────────────────────────────────────────
     #  Optuna hiperparaméter-hangolás
     # ──────────────────────────────────────────────────────────
+
+    def _optuna_tune_lgb(
+        self,
+        X_train: np.ndarray,
+        y_train: np.ndarray,
+        X_val: np.ndarray,
+        y_val: np.ndarray,
+        n_trials: int = 30,
+    ) -> dict:
+        """
+        Optuna hangolás LightGBM-hez – ugyanolyan feltételekkel mint az XGB-nél,
+        hogy valóban egyenrangú versenytársak legyenek az ensemble-ben.
+        """
+        from sklearn.metrics import log_loss as sk_log_loss
+        print(f"LGB Optuna hangolás ({n_trials} trial, 5-fold CV)...")
+
+        X_all = np.vstack([X_train, X_val])
+        y_all = np.hstack([y_train, y_val])
+        tscv  = TimeSeriesSplit(n_splits=5)
+
+        def objective(trial):
+            params = {
+                "objective": "multiclass", "num_class": 3, "metric": "multi_logloss",
+                "verbose": -1, "seed": 42,
+                "learning_rate":      trial.suggest_float("learning_rate",    0.005, 0.05, log=True),
+                "num_leaves":         trial.suggest_int("num_leaves",           20,    127),
+                "max_depth":          trial.suggest_int("max_depth",             3,      7),
+                "min_data_in_leaf":   trial.suggest_int("min_data_in_leaf",      5,     40),
+                "feature_fraction":   trial.suggest_float("feature_fraction",  0.6,    0.9),
+                "bagging_fraction":   trial.suggest_float("bagging_fraction",  0.6,    0.9),
+                "bagging_freq":       trial.suggest_int("bagging_freq",          1,      7),
+                "reg_alpha":          trial.suggest_float("reg_alpha",          0.0,    2.0),
+                "reg_lambda":         trial.suggest_float("reg_lambda",         0.0,    2.0),
+            }
+            fold_losses = []
+            for tr_idx, vl_idx in tscv.split(X_all):
+                ds_tr = lgb.Dataset(X_all[tr_idx], label=y_all[tr_idx])
+                ds_vl = lgb.Dataset(X_all[vl_idx], label=y_all[vl_idx], reference=ds_tr)
+                m = lgb.train(
+                    params, ds_tr,
+                    num_boost_round=400,
+                    valid_sets=[ds_vl],
+                    callbacks=[lgb.early_stopping(20, verbose=False)],
+                )
+                preds = m.predict(X_all[vl_idx]).reshape(-1, 3)
+                fold_losses.append(sk_log_loss(y_all[vl_idx], preds))
+            return float(np.mean(fold_losses))
+
+        study = optuna.create_study(direction="minimize")
+        study.optimize(objective, n_trials=n_trials, show_progress_bar=True)
+        print(f"LGB legjobb CV log_loss: {study.best_value:.4f}")
+        return study.best_params
 
     def _optuna_tune(
         self,
@@ -748,18 +902,67 @@ class XGBoostModel:
     # ──────────────────────────────────────────────────────────
 
     def _evaluate(self, X_cal: np.ndarray, y_cal: np.ndarray) -> None:
-        """Holdout kiértékelés: classification report + log_loss."""
+        """
+        Holdout kiértékelés: XGB vs LGB fejenkénti összehasonlítás + ensemble.
+        Ez megmutatja melyik modell valóban jobb – nem csak az optimizer döntése alapján.
+        """
         from sklearn.metrics import classification_report, log_loss as sk_log_loss
 
-        preds = self.xgb_model.predict(X_cal)
-        proba = (
+        # --- XGBoost (kalibrált) ---
+        xgb_proba = (
             self.calibrator.predict_proba(X_cal)
             if self.calibrator
             else self.xgb_model.predict_proba(X_cal)
         )
-        print("\nHoldout kiértékelés:")
-        print(classification_report(y_cal, preds, target_names=["Home", "Draw", "Away"]))
-        print(f"Log Loss (kalibrált): {sk_log_loss(y_cal, proba):.4f}")
+        xgb_preds = np.argmax(xgb_proba, axis=1)
+        xgb_loss  = sk_log_loss(y_cal, xgb_proba)
+
+        print("\n" + "="*55)
+        print("XGBoost (kalibrált) – holdout kiértékelés:")
+        print("="*55)
+        print(classification_report(y_cal, xgb_preds, target_names=["Home", "Draw", "Away"]))
+        print(f"XGB Log Loss: {xgb_loss:.4f}")
+
+        # --- LightGBM (önállóan) ---
+        if self.lgb_model is not None:
+            lgb_raw   = self.lgb_model.predict(X_cal)
+            lgb_proba = np.array(lgb_raw).reshape(-1, 3)
+            lgb_preds = np.argmax(lgb_proba, axis=1)
+            lgb_loss  = sk_log_loss(y_cal, lgb_proba)
+
+            print("\n" + "="*55)
+            print("LightGBM (önállóan) – holdout kiértékelés:")
+            print("="*55)
+            print(classification_report(y_cal, lgb_preds, target_names=["Home", "Draw", "Away"]))
+            print(f"LGB Log Loss: {lgb_loss:.4f}")
+
+            # --- Ensemble ---
+            w_xgb, w_lgb = self.ensemble_w
+            blend_proba  = w_xgb * xgb_proba + w_lgb * lgb_proba
+            blend_proba  = np.clip(blend_proba, 1e-7, 1.0)
+            blend_proba /= blend_proba.sum(axis=1, keepdims=True)
+            blend_preds  = np.argmax(blend_proba, axis=1)
+            blend_loss   = sk_log_loss(y_cal, blend_proba)
+
+            print("\n" + "="*55)
+            print(f"Ensemble (XGB={w_xgb:.2f} / LGB={w_lgb:.2f}) – holdout:")
+            print("="*55)
+            print(classification_report(y_cal, blend_preds, target_names=["Home", "Draw", "Away"]))
+            print(f"Ensemble Log Loss: {blend_loss:.4f}")
+
+            # --- Összefoglaló ---
+            print("\n" + "="*55)
+            print("ÖSSZEFOGLALÓ – ki a jobb?")
+            print("="*55)
+            winner = "XGB" if xgb_loss < lgb_loss else "LGB"
+            print(f"  XGB Log Loss:      {xgb_loss:.4f}")
+            print(f"  LGB Log Loss:      {lgb_loss:.4f}")
+            print(f"  Ensemble Log Loss: {blend_loss:.4f}")
+            print(f"  → Önállóan jobb: {winner}  (alacsonyabb = jobb)")
+            if abs(xgb_loss - lgb_loss) < 0.005:
+                print("  → A különbség minimális (<0.005) – az ensemble súly nem mérvadó!")
+        else:
+            print(f"Log Loss (kalibrált XGB): {xgb_loss:.4f}")
 
     # ──────────────────────────────────────────────────────────
     #  Predikció
@@ -772,6 +975,7 @@ class XGBoostModel:
         date: str | None = None,
         elo_info: dict | None = None,
         poisson_result: dict | None = None,
+        season: str | None = None,
     ) -> dict | None:
         """
         Visszaadja a meccs kimenetelének valószínűségét és várható gólszámait.
@@ -782,6 +986,8 @@ class XGBoostModel:
             date           : meccs dátuma (YYYY-MM-DD)
             elo_info       : { 'h': float, 'a': float } – ha meg van adva, nem kérdezi le
             poisson_result : előre kiszámított Poisson-eredmény dict (opcionális)
+            season         : aktuális szezon ('ÉÉÉÉ/ÉÉÉÉ') – újonc-detektáláshoz és
+                             Poisson liga-átlag számításhoz. Ha None, a dátumból számolja.
 
         Returns:
             {
@@ -793,7 +999,14 @@ class XGBoostModel:
         today      = datetime.now().strftime("%Y-%m-%d")
         stats_date = date if (date and date <= today) else today
 
-        row = self.build_feature_row(home_team, away_team, stats_date, elo_info)
+        # Ha a hívó nem adja meg a szezont, a dátumból határozzuk meg
+        # (jobb mint a hardkódolt default, ami szezonváltáskor elromlik)
+        if season is None:
+            year  = int(stats_date[:4])
+            month = int(stats_date[5:7])
+            season = f"{year}/{year + 1}" if month >= 7 else f"{year - 1}/{year}"
+
+        row = self.build_feature_row(home_team, away_team, stats_date, elo_info, season=season)
         if row is None:
             return None
 

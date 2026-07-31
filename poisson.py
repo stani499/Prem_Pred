@@ -138,8 +138,10 @@ class PoissonModel:
         # H2H korrekció: ha a két csapat egymás ellen historikusan
         # szignifikánsan eltérően teljesít az általános formájuktól,
         # a lambda értékeket arányosan módosítjuk (max ±35%).
+        # JAVÍTÁS: a modell saját lambda-ját adjuk referenciaként (nem liga-átlagot),
+        # így az erős csapatok egymás elleni meccseinél is pontos a korrekció.
         h2h_adj_h, h2h_adj_a = self._get_h2h_lambda_adjustment(
-            home_team, away_team, league_avg_h, league_avg_a, up_to_date
+            home_team, away_team, lambda_home, lambda_away, up_to_date
         )
         lambda_home = lambda_home * h2h_adj_h
         lambda_away = lambda_away * h2h_adj_a
@@ -174,8 +176,8 @@ class PoissonModel:
         self,
         home_team: str,
         away_team: str,
-        league_avg_h: float,
-        league_avg_a: float,
+        lambda_home: float,
+        lambda_away: float,
         up_to_date: str | None,
         min_matches: int = 4,
         max_matches: int = 8,
@@ -183,7 +185,8 @@ class PoissonModel:
     ) -> tuple[float, float]:
         """
         H2H alapú lambda szorzót számít: mennyivel tér el a két csapat
-        egymás elleni historikus teljesítménye a liga-átlagtól.
+        egymás elleni historikus teljesítménye a modell által már kiszámított
+        várható gólszámtól.
 
         Az eredményeket mindig a jelenlegi hazai csapat szemszögéből
         értelmezi (CASE WHEN normalizáció), így a helyszín nem torzít.
@@ -191,8 +194,13 @@ class PoissonModel:
         Args:
             home_team    : jelenlegi hazai csapat
             away_team    : jelenlegi vendég csapat
-            league_avg_h : liga átlagos hazai gólszám (referencia alap)
-            league_avg_a : liga átlagos vendég gólszám (referencia alap)
+            lambda_home  : a modell által számított, H2H-korrekció előtti hazai várható gól.
+                           JAVÍTÁS: korábban league_avg_h volt a nevező, ami erős csapatok
+                           egymás elleni meccseinél alul- vagy felülbecsülte a korrekciót.
+                           Pl. ha a modell lambda_home=2.8-at jósol, de H2H-ban csak 1.2 gól
+                           esett, az adj = 1.2/1.5 (liga-átlag) = 0.80 helyett
+                           1.2/2.8 = 0.43 (cap után 0.65) – pontosabban tükrözi a H2H hatást.
+            lambda_away  : a modell által számított, H2H-korrekció előtti vendég várható gól.
             up_to_date   : csak ennél korábbi meccsek számítanak
             min_matches  : ennél kevesebb H2H adat esetén nincs korrekció
             max_matches  : legfrissebb ennyi H2H meccset vesz figyelembe
@@ -228,11 +236,13 @@ class PoissonModel:
         h2h_avg_h = float(df["h_goals"].mean())
         h2h_avg_a = float(df["a_goals"].mean())
 
-        # Szorzó = H2H átlag / liga-átlag
-        # Ha Villa vendégként H2H-ban átlagosan 2.4 gólt lő,
-        # de a liga vendég átlaga 1.2, akkor adj_a = 2.0 → cap után 1.35
-        adj_h = h2h_avg_h / max(league_avg_h, 0.1)
-        adj_a = h2h_avg_a / max(league_avg_a, 0.1)
+        # Szorzó = H2H átlag / modell lambda (nem liga-átlag!)
+        # Példa: Arsenal vs Wolves → modell lambda_home=2.8, H2H átlag=1.2
+        # adj_h = 1.2 / 2.8 = 0.43 → cap után 0.65 (35% csökkentés)
+        # Liga-átlaggal: 1.2 / 1.5 = 0.80 → kisebb korrekció, holott a modell
+        # már 87%-kal a liga-átlag fölé tette Arsenalt → az eltérés valójában nagyobb.
+        adj_h = h2h_avg_h / max(lambda_home, 0.1)
+        adj_a = h2h_avg_a / max(lambda_away, 0.1)
 
         # Korlátozás: max ±35% eltérés az általános formától
         adj_h = max(1.0 - max_adj, min(1.0 + max_adj, adj_h))
@@ -353,8 +363,10 @@ class PoissonModel:
         if total_w == 0:
             return 1.0, 1.0
 
-        h_col = "HxG" if df["HxG"].notnull().any() else "FTHG"
-        a_col = "AxG" if df["AxG"].notnull().any() else "FTAG"
+        # xG-oszlopot csak akkor használjuk, ha a sorok többségében (>50%) van adat.
+        # Egyetlen nem-null érték esetén az összes többi NaN torzítaná a súlyozott átlagot.
+        h_col = "HxG" if df["HxG"].notnull().mean() > 0.5 else "FTHG"
+        a_col = "AxG" if df["AxG"].notnull().mean() > 0.5 else "FTAG"
 
         df["scored"]   = df.apply(lambda r: r[h_col] if r["HomeTeam"] == team else r[a_col], axis=1)
         df["conceded"] = df.apply(lambda r: r[a_col] if r["HomeTeam"] == team else r[h_col], axis=1)
@@ -378,7 +390,7 @@ class PoissonModel:
         """
         query = f"SELECT Date, FTHG, FTAG, HxG, AxG FROM matches WHERE Season = '{season}'"
         if up_to_date:
-            query += f" AND Date <= '{up_to_date}'"
+            query += f" AND Date < '{up_to_date}'"  
         df = self.db.execute_query(query)
 
         if df.empty:
@@ -389,8 +401,9 @@ class PoissonModel:
         ref_date     = pd.to_datetime(up_to_date) if up_to_date else df["Date"].max()
         df["weight"] = np.exp(-self.alpha * (ref_date - df["Date"]).dt.days)
 
-        h_col  = "HxG" if df["HxG"].notnull().any() else "FTHG"
-        a_col  = "AxG" if df["AxG"].notnull().any() else "FTAG"
+        # xG-oszlopot csak akkor használjuk, ha a sorok többségében (>50%) van adat.
+        h_col  = "HxG" if df["HxG"].notnull().mean() > 0.5 else "FTHG"
+        a_col  = "AxG" if df["AxG"].notnull().mean() > 0.5 else "FTAG"
         w_sum  = df["weight"].sum()
         curr_h = float((df[h_col] * df["weight"]).sum() / w_sum)
         curr_a = float((df[a_col] * df["weight"]).sum() / w_sum)
@@ -416,8 +429,9 @@ class PoissonModel:
                 f"SELECT FTHG, FTAG, HxG, AxG FROM matches WHERE Season = '{prev_season}'"
             )
             if not df.empty:
-                h_col = "HxG" if df["HxG"].notnull().any() else "FTHG"
-                a_col = "AxG" if df["AxG"].notnull().any() else "FTAG"
+                # xG-oszlopot csak akkor használjuk, ha a sorok többségében (>50%) van adat.
+                h_col = "HxG" if df["HxG"].notnull().mean() > 0.5 else "FTHG"
+                a_col = "AxG" if df["AxG"].notnull().mean() > 0.5 else "FTAG"
                 return float(df[h_col].mean()), float(df[a_col].mean())
         except Exception:
             pass

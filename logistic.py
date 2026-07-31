@@ -191,10 +191,27 @@ class LogisticModel:
         h_stats: dict,
         a_stats: dict,
         elo_info: dict | None = None,
+        season: str = "2025/2026",
     ) -> list | None:
         """
-        8 feature-t számít a két csapat statisztikájából.
+        9 feature-t számít a két csapat statisztikájából.
         None-t ad vissza, ha bármelyik érték nem véges szám.
+
+        Args:
+            season : a meccs szezónja – a Poisson liga-átlag számításhoz kötelező,
+                     különben minden tanítósornál a 2025/2026 ligaátlag kerülne
+                     alkalmazásra, ami téves xPts feature-öket eredményezne.
+
+        Feature-ök (9 db):
+          1. Hazai xG-támadás vs. vendég xG-védekezés különbség
+          2. Vendég xG-támadás vs. hazai xG-védekezés különbség
+          3. Formaindex különbség (pontok alapján)
+          4. xG-generálás különbség
+          5. Gólengedés különbség
+          6. Lövéspontosság különbség
+          7. Poisson-alapú várható pontok különbség (xPts)
+          8. Elo-rating különbség
+          9. xG-korszak jelző (0 = 2014–2016 visszaszámolt xG, 1 = 2017+ live tracking)
         """
         try:
             att_def_diff_h = h_stats["xg_gen"]        - a_stats["xg_con"]
@@ -208,7 +225,7 @@ class LogisticModel:
             acc_diff = h_acc - a_acc
 
             # Poisson-alapú várható pontok különbség
-            p_res = self.poisson.calculate(home_team, away_team, up_to_date=date)
+            p_res = self.poisson.calculate(home_team, away_team, season=season, up_to_date=date)
             if p_res:
                 h_xpts = (p_res["home_win_prob"] / 100 * 3) + (p_res["draw_prob"] / 100)
                 a_xpts = (p_res["away_win_prob"] / 100 * 3) + (p_res["draw_prob"] / 100)
@@ -225,8 +242,15 @@ class LogisticModel:
                     - self.elo_mgr.get_rating(away_team, date)
                 )
 
+            # xG-korszak jelző: a 2014–2016 közötti Understat xG értékek utólag
+            # visszaszámoltak és más "mértékegységen" vannak mint a 2017+ live tracking
+            # adatok. Ez a bináris feature lehetővé teszi, hogy a modell maga tanulja
+            # meg a két korszak közötti szisztematikus eltérést, nem mi döntjük el előre.
+            xg_era = 1.0 if int(season[:4]) >= 2017 else 0.0
+
             row = [att_def_diff_h, att_def_diff_a, form_diff,
-                   xg_diff, def_form_diff, acc_diff, xpts_diff, elo_diff]
+                   xg_diff, def_form_diff, acc_diff, xpts_diff, elo_diff,
+                   xg_era]
 
             return row if np.all(np.isfinite(row)) else None
 
@@ -238,21 +262,31 @@ class LogisticModel:
     #  Újonc-detekció
     # ──────────────────────────────────────────────────────────
 
-    def _is_promoted_team(self, team: str) -> bool:
+    def _is_promoted_team(self, team: str, season: str | None = None) -> bool:
         """
         Delegál a modul-szintű is_promoted_team()-hez.
-        Az aktuális szezont automatikusan határozza meg (júliustól új szezon).
-        """
-        from datetime import datetime as _dt
-        now            = _dt.now()
-        current_season = f"{now.year}/{now.year + 1}" if now.month >= 7 else f"{now.year - 1}/{now.year}"
-        return is_promoted_team(self.db, team, current_season)
 
-    def _get_fallback_stats(self, team: str) -> dict:
+        Args:
+            season : ha meg van adva, azt a szezont használja az újonc-detektáláshoz.
+                     Ha None, az aktuális (live) szezont veszi – csak predikciónál helyes,
+                     tanításnál mindig a meccs szezonját kell átadni.
+        """
+        if season is None:
+            from datetime import datetime as _dt
+            now    = _dt.now()
+            season = f"{now.year}/{now.year + 1}" if now.month >= 7 else f"{now.year - 1}/{now.year}"
+        return is_promoted_team(self.db, team, season)
+
+    def _get_fallback_stats(self, team: str, season: str | None = None) -> dict:
         """
         Intelligens fallback: újonc → ROOKIE_FALLBACK, bennmaradó → SEASON_START_FALLBACK.
+
+        Args:
+            season : a meccs szezónja – ha None, live szezont használ (csak predikciónál OK).
+                     Tanításnál kötelező átadni, különben egy 2021-es bennmaradó csapat
+                     tévesen ROOKIE_FALLBACK-et kaphat, ha 2026/27-ben már nem szerepel a PL-ben.
         """
-        return ROOKIE_FALLBACK.copy() if self._is_promoted_team(team) else SEASON_START_FALLBACK.copy()
+        return ROOKIE_FALLBACK.copy() if self._is_promoted_team(team, season) else SEASON_START_FALLBACK.copy()
 
     # ──────────────────────────────────────────────────────────
     #  Rolling statisztikák
@@ -272,10 +306,11 @@ class LogisticModel:
             vagy None ha nincs adat
         """
         safe = team.replace("'", "''")
-        df   = self.db.execute_query(f"""
+        df = self.db.execute_query(f"""
             SELECT * FROM matches
             WHERE (HomeTeam = '{safe}' OR AwayTeam = '{safe}')
               AND Date < '{date}'
+              AND Date >= CAST('{date}' AS DATE) - INTERVAL 400 DAY
             ORDER BY Date DESC
             LIMIT {n_games}
         """)
@@ -351,17 +386,19 @@ class LogisticModel:
             h_stats = self._get_rolling_stats(h_team, date)
             a_stats = self._get_rolling_stats(a_team, date)
 
+            match_season = str(match.get("Season", "2025/2026"))
             if not h_stats:
-                h_stats = self._get_fallback_stats(h_team)
+                h_stats = self._get_fallback_stats(h_team, season=match_season)
             if not a_stats:
-                a_stats = self._get_fallback_stats(a_team)
+                a_stats = self._get_fallback_stats(a_team, season=match_season)
 
             elo_info = {
                 "h": self.elo_mgr.get_rating(h_team, date),
                 "a": self.elo_mgr.get_rating(a_team, date),
             }
 
-            row = self._build_feature_row(h_team, a_team, date, h_stats, a_stats, elo_info)
+            row = self._build_feature_row(h_team, a_team, date, h_stats, a_stats, elo_info,
+                                          season=str(match.get("Season", "2025/2026")))
             if row is not None:
                 features.append(row)
                 targets.append(RESULT_MAP[match["FTR"]])
