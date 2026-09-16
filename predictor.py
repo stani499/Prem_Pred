@@ -2,23 +2,40 @@
 predictor.py – Predikciós motor
 
 Tartalmaz:
-  - _empirical_stats(): BTTS és Over/Under statisztikák egyetlen DB-lekérdezéssel
+  - _empirical_stats(): BTTS statisztikák egyetlen DB-lekérdezéssel
   - _empirical_score_rates(): H2H alapú végeredmény-arányok
-  - build_extended_markets(): fogadási piacok (BTTS, Over/Under, top-8 eredmény)
+  - build_extended_markets(): fogadási piacok (BTTS, top-8 eredmény)
   - RookieTeamHandler: feljutó/kiesett csapatok baseline kezelése
   - PredictionEngine: összefogja az összes modellt egy egységes API mögé
+
+Változások az előző verzióhoz képest:
+  1. Hibrid súlyok: fix (0.30, 0.55, 0.15) → cross-validált SLSQP optimalizálás
+     (optimize_hybrid_weights() metódus, train_all.py végén hívandó)
+  2. Mechanikus Draw Override (poi_max ≤ 36.5 szabály) eltávolítva –
+     kiváltja a draw_tendency feature az XGB és Logisztikus modellekben
+  3. BTTS blend zárójel javítva (operátori precedencia clarification)
+  4. HYBRID_WEIGHTS_PATH: mentett súlyok automatikusan betöltődnek __init__-ben
 """
 
 import datetime
 import math
 import logging
+import os
 
+import joblib
 import numpy as np
+from scipy.optimize import minimize
+from sklearn.metrics import log_loss as sk_log_loss
 
 from models.poisson  import PoissonModel
 from models.logistic import LogisticModel
 from models.elo      import EloManager, PROMOTED_RATING
 from models.xgboost  import XGBoostModel
+from database        import SEASON_START_MONTH
+
+BASE_DIR             = os.path.dirname(os.path.abspath(__file__))
+HYBRID_WEIGHTS_PATH  = os.path.join(BASE_DIR, "models", "saved", "hybrid_weights.pkl")
+DEFAULT_HYBRID_W     = (0.30, 0.55, 0.15)   # (w_xgb, w_log, w_poi) – fallback, ha nincs mentett
 
 
 def _poisson_pmf(k: int, lam: float) -> float:
@@ -28,55 +45,53 @@ def _poisson_pmf(k: int, lam: float) -> float:
     return (lam ** k) * math.exp(-lam) / math.factorial(k)
 
 
-def _empirical_stats(db, home_team: str, away_team: str, date: str, n: int = 10) -> tuple[float, dict]:
+def _empirical_stats(db, home_team: str, away_team: str, date: str, n: int = 10) -> float:
     """
-    Egyetlen DB-lekérdezéssel kiszámolja mindkét csapat utolsó N meccsének
-    BTTS-rátáját és Over/Under-rátáit.
-    (Korábban 4 külön lekérdezés volt; most egyszerre kijön minden.)
+    Egyetlen DB-lekérdezéssel kiszámolja mindkét csapat utolsó N meccsének BTTS-rátáját.
 
-    Visszatér: (btts_rate, over_rates)
+    Visszatér: btts_rate (float)
     """
     safe_h = str(home_team).replace("'", "''")
     safe_a = str(away_team).replace("'", "''")
 
-    df = db.execute_query(f"""
+    # Paraméteres lekérdezés – nem f-string – az SQL injection megelőzéséhez.
+    # DuckDB a ? helyőrzőket pozíció szerint tölti ki, CTÉ-ben is.
+    df = db.execute_query("""
         WITH home_matches AS (
-            SELECT Date, FTHG AS gf, FTAG AS ga, FTHG+FTAG AS total, 'home' AS side, '{safe_h}' AS team
-            FROM matches WHERE HomeTeam = '{safe_h}' AND Date < '{date}' ORDER BY Date DESC LIMIT {n}
+            SELECT FTHG AS gf, FTAG AS ga, 'home' AS side, ? AS team
+            FROM matches WHERE HomeTeam = ? AND Date < ? ORDER BY Date DESC LIMIT ?
         ),
         away_matches AS (
-            SELECT Date, FTAG AS gf, FTHG AS ga, FTHG+FTAG AS total, 'away' AS side, '{safe_a}' AS team
-            FROM matches WHERE AwayTeam = '{safe_a}' AND Date < '{date}' ORDER BY Date DESC LIMIT {n}
+            SELECT FTAG AS gf, FTHG AS ga, 'away' AS side, ? AS team
+            FROM matches WHERE AwayTeam = ? AND Date < ? ORDER BY Date DESC LIMIT ?
         ),
         home_opp AS (
-            SELECT Date, FTAG AS gf, FTHG AS ga, FTHG+FTAG AS total, 'home_opp' AS side, '{safe_a}' AS team
-            FROM matches WHERE HomeTeam = '{safe_a}' AND Date < '{date}' ORDER BY Date DESC LIMIT {n}
+            SELECT FTHG AS gf, FTAG AS ga, 'home_opp' AS side, ? AS team
+            FROM matches WHERE HomeTeam = ? AND Date < ? ORDER BY Date DESC LIMIT ?
         ),
         away_opp AS (
-            SELECT Date, FTHG AS gf, FTAG AS ga, FTHG+FTAG AS total, 'away_opp' AS side, '{safe_h}' AS team
-            FROM matches WHERE AwayTeam = '{safe_h}' AND Date < '{date}' ORDER BY Date DESC LIMIT {n}
+            SELECT FTAG AS gf, FTHG AS ga, 'away_opp' AS side, ? AS team
+            FROM matches WHERE AwayTeam = ? AND Date < ? ORDER BY Date DESC LIMIT ?
         )
         SELECT * FROM home_matches UNION ALL SELECT * FROM away_matches
         UNION ALL SELECT * FROM home_opp UNION ALL SELECT * FROM away_opp
-    """)
+    """, [
+        safe_h, safe_h, date, n,   # home_matches
+        safe_a, safe_a, date, n,   # away_matches
+        safe_a, safe_a, date, n,   # home_opp
+        safe_h, safe_h, date, n,   # away_opp
+    ])
 
     if df is None or df.empty:
-        return 0.65 * 0.65, {"1.5": None, "2.5": None, "3.5": None}
+        return 0.65 * 0.65
 
-    h_rows = df[(df["team"] == home_team) & (df["side"].isin(["home", "away_opp"]))].head(n)
-    a_rows = df[(df["team"] == away_team) & (df["side"].isin(["away", "home_opp"]))].head(n)
+    h_rows = df[(df["team"] == safe_h) & (df["side"].isin(["home", "away_opp"]))].head(n)
+    a_rows = df[(df["team"] == safe_a) & (df["side"].isin(["away", "home_opp"]))].head(n)
 
     def scored_rate(rows):
         return float((rows["gf"] >= 1).mean()) if len(rows) > 0 else 0.65
 
-    btts_rate  = scored_rate(h_rows) * scored_rate(a_rows)
-    over_rates = {}
-    for line in [1.5, 2.5, 3.5]:
-        h_over = float((h_rows["total"] > line).mean()) if len(h_rows) > 0 else None
-        a_over = float((a_rows["total"] > line).mean()) if len(a_rows) > 0 else None
-        over_rates[str(line)] = (h_over + a_over) / 2.0 if (h_over is not None and a_over is not None) else None
-
-    return btts_rate, over_rates
+    return scored_rate(h_rows) * scored_rate(a_rows)
 
 
 def _empirical_score_rates(db, home_team: str, away_team: str, date: str, n: int = 10) -> dict:
@@ -85,6 +100,8 @@ def _empirical_score_rates(db, home_team: str, away_team: str, date: str, n: int
     Az eredményeket mindig a jelenlegi hazai csapat szemszögéből normalizálja (CASE WHEN).
     Ha nincs elég H2H adat, üres dict → a mátrix-simítás automatikusan kimarad.
     """
+    # safe_h / safe_a csak a CASE WHEN label-hez kell (nem SQL-szűréshez),
+    # de az összes szűrési feltétel paraméteres helyőrzővel megy – injection-mentes.
     safe_h = home_team.replace("'", "''")
     safe_a = away_team.replace("'", "''")
     df = db.execute_query(f"""
@@ -92,10 +109,10 @@ def _empirical_score_rates(db, home_team: str, away_team: str, date: str, n: int
             CASE WHEN HomeTeam = '{safe_h}' THEN FTHG ELSE FTAG END AS h_goals,
             CASE WHEN HomeTeam = '{safe_h}' THEN FTAG ELSE FTHG END AS a_goals
         FROM matches
-        WHERE ((HomeTeam='{safe_h}' AND AwayTeam='{safe_a}') OR (HomeTeam='{safe_a}' AND AwayTeam='{safe_h}'))
-          AND Date < '{date}'
-        ORDER BY Date DESC LIMIT {n}
-    """)
+        WHERE ((HomeTeam = ? AND AwayTeam = ?) OR (HomeTeam = ? AND AwayTeam = ?))
+          AND Date < ?
+        ORDER BY Date DESC LIMIT ?
+    """, [home_team, away_team, away_team, home_team, date, n])
     if df is None or len(df) < 3:
         return {}
     rates = {}
@@ -111,11 +128,15 @@ def build_extended_markets(
     db=None, home_team: str = None, away_team: str = None, date: str = None, rho: float = -0.18,
 ) -> dict:
     """
-    Fogadási piacok számítása: BTTS, Over/Under, top-8 legvalószínűbb eredmény.
+    Fogadási piacok számítása: BTTS, top-8 legvalószínűbb eredmény.
 
     Súlyok:
-      BTTS/Over = 70% Poisson + 30% empirikus
+      BTTS = 70% Poisson + 30% empirikus
       Végeredmény = 100% DC-mátrix (H2H empirikus kikapcsolva, hogy ne torzítson)
+
+    Javítás: BTTS blend zárójelezése explicitté téve (operátori precedencia clarification).
+      Volt:  0.70 * poisson_btts + 0.30 * emp_btts if emp_btts is not None else poisson_btts
+      Most:  (0.70 * poisson_btts + 0.30 * emp_btts) if emp_btts is not None else poisson_btts
     """
     lambda_h = max(float(home_exp), 0.2)
     lambda_a = max(float(away_exp), 0.2)
@@ -142,31 +163,20 @@ def build_extended_markets(
         matrix = [[v / total for v in row] for row in matrix]
 
     poisson_btts = sum(matrix[h][a] for h in range(1, max_goals + 1) for a in range(1, max_goals + 1))
-    poisson_over = {}
-    for line in [1.5, 2.5, 3.5]:
-        under = sum(matrix[h][a] for h in range(max_goals + 1) for a in range(max_goals + 1) if h + a < line)
-        poisson_over[str(line)] = 1.0 - under
-
-    emp_btts, emp_over, emp_scores = None, {}, {}
+    emp_btts, emp_scores = None, {}
     if db and home_team and away_team and date:
         try:
-            emp_btts, emp_over = _empirical_stats(db, home_team, away_team, date)
+            emp_btts = _empirical_stats(db, home_team, away_team, date)
         except Exception as e:
-            logging.warning("Empirikus BTTS/Over hiba: %s", e)
+            logging.warning("Empirikus BTTS hiba: %s", e)
         try:
             emp_scores = _empirical_score_rates(db, home_team, away_team, date)
         except Exception as e:
             logging.warning("Empirikus végeredmény-ráta hiba: %s", e)
 
-    btts_yes = max(0.0, min(1.0, 0.70 * poisson_btts + 0.30 * emp_btts if emp_btts is not None else poisson_btts))
-
-    over_under = {}
-    for line in [1.5, 2.5, 3.5]:
-        key    = str(line)
-        p_over = poisson_over.get(key, 0.5)
-        e_over = emp_over.get(key)
-        final  = max(0.01, min(0.99, 0.70 * p_over + 0.30 * e_over if e_over is not None else p_over))
-        over_under[key] = {"over": round(final * 100, 1), "under": round((1.0 - final) * 100, 1)}
+    # Javított zárójelezés: a blend csak akkor aktív, ha emp_btts nem None
+    blended_btts = (0.70 * poisson_btts + 0.30 * emp_btts) if emp_btts is not None else poisson_btts
+    btts_yes = max(0.0, min(1.0, blended_btts))
 
     flat = [((h, a), matrix[h][a]) for h in range(max_goals + 1) for a in range(max_goals + 1)]
     flat_total = sum(p for _, p in flat)
@@ -179,7 +189,6 @@ def build_extended_markets(
         "top_scores": top_scores,
         "btts_yes":   round(btts_yes * 100, 1),
         "btts_no":    round((1.0 - btts_yes) * 100, 1),
-        "over_under": over_under,
     }
 
 
@@ -257,15 +266,17 @@ class RookieTeamHandler:
                 prev_season = f"{int(pp[0]) - 1}/{int(pp[1]) - 1}"
                 cur_teams  = set(self.db.execute_query(
                     f"SELECT DISTINCT HomeTeam AS t FROM matches WHERE Season='{season}' "
-                    f"UNION SELECT DISTINCT AwayTeam FROM matches WHERE Season='{season}'"
+                    f"UNION SELECT DISTINCT AwayTeam AS t FROM matches WHERE Season='{season}'"
                 )["t"].tolist())
                 prev_teams = set(self.db.execute_query(
                     f"SELECT DISTINCT HomeTeam AS t FROM matches WHERE Season='{prev_season}' "
-                    f"UNION SELECT DISTINCT AwayTeam FROM matches WHERE Season='{prev_season}'"
+                    f"UNION SELECT DISTINCT AwayTeam AS t FROM matches WHERE Season='{prev_season}'"
                 )["t"].tolist())
                 rookies = cur_teams - prev_teams
                 if not rookies:
                     continue
+                # MEGJEGYZÉS: a safe_list interpoláció alacsony kockázatú (kontrollált csapatnevek),
+                # de szándékos – a DuckDB paraméteres IN() lista szintaxisa dialektus-specifikus.
                 safe_list = ",".join([f"'{t.replace(chr(39), chr(39)*2)}'" for t in rookies if isinstance(t, str)])
                 df = self.db.execute_query(f"""
                     SELECT HomeTeam AS Team, FTHG AS GF, FTAG AS GA
@@ -303,8 +314,9 @@ class RookieTeamHandler:
             return False
         try:
             df = self.db.execute_query(
-                f"SELECT COUNT(*) AS cnt FROM matches "
-                f"WHERE (HomeTeam='{safe}' OR AwayTeam='{safe}') AND Season='{prev_season}'"
+                "SELECT COUNT(*) AS cnt FROM matches "
+                "WHERE (HomeTeam = ? OR AwayTeam = ?) AND Season = ?",
+                [team, team, prev_season],
             )
             return (int(df.iloc[0]["cnt"]) if not df.empty else 0) == 0
         except Exception:
@@ -312,9 +324,10 @@ class RookieTeamHandler:
 
 
 def _current_season() -> str:
-    """Aktuális szezon 'ÉÉÉÉ/ÉÉÉÉ' formátumban. Júliustól új szezon."""
+    """Aktuális szezon 'ÉÉÉÉ/ÉÉÉÉ' formátumban.
+    Határ: SEASON_START_MONTH (augusztus) – konzisztens database.py-jal."""
     now = datetime.datetime.now()
-    return f"{now.year}/{now.year + 1}" if now.month >= 7 else f"{now.year - 1}/{now.year}"
+    return f"{now.year}/{now.year + 1}" if now.month >= SEASON_START_MONTH else f"{now.year - 1}/{now.year}"
 
 
 class PredictionEngine:
@@ -325,15 +338,24 @@ class PredictionEngine:
       - Poisson (Matematikai)
       - Logisztikus Regresszió
       - XGBoost
-      - Hibrid (Profi): 30% XGBoost + 55% Logisztikus + 15% Poisson
+      - Hibrid (Profi): empirikusan optimalizált súlyok (SLSQP, cross-validált)
 
     Feljutók: ROOKIE_ELO (1380) prior-t kapnak; a rolling stats fallback a modell belsejében kezeli a hiányzó adatot.
+
+    Hibrid súlyok:
+      - Betöltés: models/saved/hybrid_weights.pkl (ha létezik), különben DEFAULT_HYBRID_W
+      - Generálás: optimize_hybrid_weights() – train_all.py végén hívandó, minden modell betanítása UTÁN
+      - A fix (0.30, 0.55, 0.15) heurisztikát felváltja egy holdout-alapú SLSQP optimalizálás
+
+    Draw Override eltávolítva:
+      A poi_max ≤ 36.5 mechanikus szabály helyett a draw_tendency feature kezeli a döntetlenhajlamot
+      az XGB és Logisztikus modellekben – a modell maga tanulja meg a összefüggést.
     """
 
-    # CURRENT_SEASON property (nem osztályváltozó): szezoncserén átívelő futásnál
-    # a befagyasztott változó a régi szezont használná
     @property
     def CURRENT_SEASON(self) -> str:
+        # Property (nem osztályváltozó): szezoncserén átívelő futásnál
+        # a befagyasztott változó a régi szezont használná.
         return _current_season()
 
     HOME_ADVANTAGE      = 1.05
@@ -357,6 +379,194 @@ class PredictionEngine:
         self.logistic.poisson = self.poisson
         self.xgb.poisson      = self.poisson
 
+        # Hibrid súlyok betöltése (ha nincs mentett fájl, a DEFAULT_HYBRID_W az alapértelmezett)
+        self._hybrid_w = self._load_hybrid_weights()
+
+    def _load_hybrid_weights(self) -> tuple[float, float, float]:
+        """Betölti a mentett hibrid súlyokat, vagy visszaadja az alapértelmezést."""
+        if os.path.exists(HYBRID_WEIGHTS_PATH):
+            try:
+                w = joblib.load(HYBRID_WEIGHTS_PATH)
+                if isinstance(w, (tuple, list)) and len(w) == 3:
+                    logging.info("Hibrid súlyok betöltve: XGB=%.3f / LOG=%.3f / POI=%.3f", *w)
+                    return tuple(w)
+            except Exception as e:
+                logging.warning("Hibrid súlyok betöltése sikertelen: %s → alapértelmezett", e)
+        return DEFAULT_HYBRID_W
+
+    def optimize_hybrid_weights(self, verbose: bool = True) -> tuple[float, float, float]:
+        """
+        Walk-forward cross-validált hibrid súlyoptimalizálás SLSQP algoritmussal.
+
+        A korábbi implementáció problémája:
+          Az "utolsó 20% holdout" ugyanaz a periódus, amit a backteszter out-of-sample-ként
+          értékel → ha train_all.py-ban ez futott, a súlyok azon a halmazon voltak fittelve,
+          amelyen a backteszter tesztel (adatszivárgás).
+
+        Új stratégia – walk-forward CV:
+          Fold 1: Train [S1..S3] → SLSQP → Test [S4]
+          Fold 2: Train [S1..S4] → SLSQP → Test [S5]
+          ...
+          Végső súly = fold-átlag (stabil, nem overfittel egy szezonra)
+
+        Garancia: minden fold test-je soha nem szerepelt az adott fold optimalizálásában.
+
+        Mikor hívd:
+          train_all.py végén, az összes modell (XGB, Logisztikus) betanítása UTÁN.
+          A súlyok automatikusan mentődnek és a következő induláskor betöltődnek.
+
+        Visszatér: (w_xgb, w_log, w_poi) tuple
+        """
+        MIN_TRAIN_SEASONS    = 3
+        MIN_SAMPLES_PER_FOLD = 30
+        _RESULT_MAP          = {"H": 0, "D": 1, "A": 2}
+
+        df_all = self.db.execute_query(
+            "SELECT HomeTeam, AwayTeam, Date, FTR, Season FROM matches ORDER BY Date ASC"
+        )
+        if df_all.empty:
+            print("Nincs adat – alapértelmezett súlyok.")
+            return DEFAULT_HYBRID_W
+
+        seasons = sorted(df_all["Season"].dropna().unique().tolist())
+        if len(seasons) < MIN_TRAIN_SEASONS + 1:
+            print(
+                f"Túl kevés szezon ({len(seasons)}) a walk-forward CV-hez "
+                f"(min {MIN_TRAIN_SEASONS + 1} kell). Alapértelmezett súlyok."
+            )
+            return DEFAULT_HYBRID_W
+
+        if verbose:
+            print(f"\n{'═'*60}")
+            print("  Walk-forward hibrid súly CV")
+            print(f"  Szezonok: {seasons[0]} → {seasons[-1]}  ({len(seasons)} db)")
+            print(f"{'═'*60}")
+
+        def _collect_predictions(matches_df) -> list[dict]:
+            """Összegyűjti a három modell predikcióit; Date < match_date garantált."""
+            records = []
+            for _, row in matches_df.iterrows():
+                h, a   = row["HomeTeam"], row["AwayTeam"]
+                date   = str(row["Date"])
+                season = str(row.get("Season", self.CURRENT_SEASON))
+                target = _RESULT_MAP.get(row["FTR"])
+                if target is None:
+                    continue
+                try:
+                    poi = self.poisson.calculate(h, a, season=season, up_to_date=date)
+                    xgb = self.xgb.predict(h, a, date=date, poisson_result=poi, season=season)
+                    log = self.logistic.predict(h, a, date=date)
+                except Exception:
+                    continue
+                if not (poi and xgb and log):
+                    continue
+
+                def _p(d):
+                    v = np.array([d["home_win_prob"] / 100, d["draw_prob"] / 100, d["away_win_prob"] / 100])
+                    s = v.sum()
+                    return v / s if s > 0 else np.array([1/3, 1/3, 1/3])
+
+                records.append({"p_xgb": _p(xgb), "p_log": _p(log), "p_poi": _p(poi), "y": int(target)})
+            return records
+
+        def _slsqp(records) -> tuple:
+            P_xgb = np.array([r["p_xgb"] for r in records])
+            P_log = np.array([r["p_log"] for r in records])
+            P_poi = np.array([r["p_poi"] for r in records])
+            y     = np.array([r["y"]     for r in records])
+
+            def objective(w):
+                blend = w[0] * P_xgb + w[1] * P_log + w[2] * P_poi
+                blend = np.clip(blend, 1e-7, 1.0)
+                blend /= blend.sum(axis=1, keepdims=True)
+                return sk_log_loss(y, blend)
+
+            res = minimize(
+                objective, x0=[1/3, 1/3, 1/3], method="SLSQP",
+                bounds=[(0.05, 0.70)] * 3,
+                constraints={"type": "eq", "fun": lambda w: w.sum() - 1.0},
+                options={"ftol": 1e-9, "maxiter": 500},
+            )
+            w = np.clip(res.x, 0.05, 0.70)
+            w /= w.sum()
+            return tuple(round(float(x), 4) for x in w)
+
+        fold_weights: list[tuple] = []
+        fold_losses:  list[float] = []
+
+        for test_idx in range(MIN_TRAIN_SEASONS, len(seasons)):
+            train_seasons = seasons[:test_idx]
+            test_season   = seasons[test_idx]
+
+            df_train = df_all[df_all["Season"].isin(train_seasons)]
+            df_test  = df_all[df_all["Season"] == test_season]
+
+            if verbose:
+                print(
+                    f"\n  Fold {test_idx - MIN_TRAIN_SEASONS + 1}: "
+                    f"Train [{train_seasons[0]}..{train_seasons[-1]}] → Test [{test_season}]"
+                )
+
+            train_rec = _collect_predictions(df_train)
+            if len(train_rec) < MIN_SAMPLES_PER_FOLD:
+                if verbose:
+                    print(f"    → Kihagyva (training: csak {len(train_rec)} minta)")
+                continue
+
+            w_fold   = _slsqp(train_rec)
+            test_rec = _collect_predictions(df_test)
+            if len(test_rec) < MIN_SAMPLES_PER_FOLD:
+                if verbose:
+                    print(f"    → Kihagyva (test: csak {len(test_rec)} minta)")
+                continue
+
+            P_xgb = np.array([r["p_xgb"] for r in test_rec])
+            P_log = np.array([r["p_log"] for r in test_rec])
+            P_poi = np.array([r["p_poi"] for r in test_rec])
+            y     = np.array([r["y"]     for r in test_rec])
+            blend = w_fold[0]*P_xgb + w_fold[1]*P_log + w_fold[2]*P_poi
+            blend = np.clip(blend, 1e-7, 1.0)
+            blend /= blend.sum(axis=1, keepdims=True)
+            test_loss = sk_log_loss(y, blend)
+
+            fold_weights.append(w_fold)
+            fold_losses.append(test_loss)
+
+            if verbose:
+                print(
+                    f"    Súlyok: XGB={w_fold[0]:.3f} / LOG={w_fold[1]:.3f} / POI={w_fold[2]:.3f}"
+                    f"  |  Test log loss: {test_loss:.4f}  ({len(test_rec)} meccs)"
+                )
+
+        if not fold_weights:
+            print("Nincs érvényes fold – alapértelmezett súlyok.")
+            return DEFAULT_HYBRID_W
+
+        avg_w = tuple(round(float(np.mean([fw[i] for fw in fold_weights])), 4) for i in range(3))
+        s     = sum(avg_w)
+        final_w = tuple(round(x / s, 4) for x in avg_w)
+
+        if verbose:
+            print(f"\n{'─'*60}")
+            print(f"  Fold átlag log loss : {float(np.mean(fold_losses)):.4f}")
+            print(f"  Végső súlyok        : XGB={final_w[0]:.3f} / LOG={final_w[1]:.3f} / POI={final_w[2]:.3f}")
+            print(f"{'═'*60}\n")
+
+        os.makedirs(os.path.dirname(HYBRID_WEIGHTS_PATH), exist_ok=True)
+        joblib.dump(final_w, HYBRID_WEIGHTS_PATH)
+        self._hybrid_w = final_w
+        return final_w
+
+    def full_refresh(self) -> None:
+        """
+        Adatfrissítés utáni teljes állapot-reset.
+        Sorrendben: Elo újraépítés → Poisson cache törlés → RookieHandler cache törlés.
+        Ezt kell hívni minden db.update_data() után, mielőtt az ML-modellek újratanulnak.
+        """
+        self.elo.rebuild()
+        self.poisson.clear_cache()
+        self.rookie._promoted_cache.clear()
+
     def get_prediction(
         self, home_team: str, away_team: str,
         algorithm: str = "Poisson (Matematikai)", mode: str = "avg_goals", prediction_date: str = None,
@@ -367,11 +577,13 @@ class PredictionEngine:
         """
         today       = datetime.datetime.now().strftime("%Y-%m-%d")
         target_date = prediction_date or today
+        # A szezon meghatározása egyszer, a belépéskor – elkerüli az augusztus körüli race conditiont
+        current_season = self.CURRENT_SEASON
         stats_date  = target_date if target_date <= today else today
 
-        h_rook      = self.rookie.is_rookie(home_team, self.CURRENT_SEASON)
-        a_rook      = self.rookie.is_rookie(away_team, self.CURRENT_SEASON)
-        poisson_res = self._calc_poisson(home_team, away_team, h_rook, a_rook, stats_date)
+        h_rook      = self.rookie.is_rookie(home_team, current_season)
+        a_rook      = self.rookie.is_rookie(away_team, current_season)
+        poisson_res = self._calc_poisson(home_team, away_team, h_rook, a_rook, stats_date, current_season)
         res         = None
 
         if algorithm == "Poisson (Matematikai)":
@@ -399,15 +611,24 @@ class PredictionEngine:
                             "away_win_prob": round(a_p / t * 100, 2),
                         }
 
+                elif algorithm == "XGBoost":
+                    raw = self.xgb.predict(
+                        home_team, away_team, date=stats_date,
+                        elo_info=elo_info, poisson_result=poisson_res, season=current_season,
+                    )
+
                 elif algorithm == "Hibrid (Profi)":
-                    xgb_raw = self.xgb.predict(home_team, away_team, date=stats_date, elo_info=elo_info, poisson_result=poisson_res, season=self.CURRENT_SEASON)
+                    xgb_raw = self.xgb.predict(
+                        home_team, away_team, date=stats_date,
+                        elo_info=elo_info, poisson_result=poisson_res, season=current_season,
+                    )
                     log_raw = self.logistic.predict(home_team, away_team, date=stats_date, elo_info=elo_info)
                     if not xgb_raw: xgb_raw = poisson_res
                     if not log_raw: log_raw  = poisson_res
 
-                    # Súlyok: 30% XGB + 55% Logisztikus + 15% Poisson
-                    # Az értékek 0–100 skálán vannak → a súlyozott átlag is 0–100-on marad
-                    w_xgb, w_log, w_poi = 0.30, 0.55, 0.15
+                    # Empirikusan optimalizált súlyok (SLSQP, holdout log loss alapján).
+                    # Betöltve __init__-ben; frissítés: optimize_hybrid_weights() → train_all.py végén.
+                    w_xgb, w_log, w_poi = self._hybrid_w
                     h_p = w_xgb * xgb_raw.get("home_win_prob", 33.3) + w_log * log_raw.get("home_win_prob", 33.3) + w_poi * poisson_res.get("home_win_prob", 33.3)
                     d_p = w_xgb * xgb_raw.get("draw_prob",     33.3) + w_log * log_raw.get("draw_prob",     33.3) + w_poi * poisson_res.get("draw_prob",     33.3)
                     a_p = w_xgb * xgb_raw.get("away_win_prob", 33.3) + w_log * log_raw.get("away_win_prob", 33.3) + w_poi * poisson_res.get("away_win_prob", 33.3)
@@ -421,28 +642,21 @@ class PredictionEngine:
                         "home_exp":      poisson_res.get("home_exp", 1.2),
                         "away_exp":      poisson_res.get("away_exp", 1.2),
                     }
-
-                    # Döntetlen szűrő (post-process):
-                    # Ha Poisson egyik kimenete sem haladja meg a 36.5%-ot → döntetlen override.
-                    # Backtest eredmény (2025/26, N=380): acc 51.05% → 52.11% (+1.06pp), 34 D-tipp, 44% precizitás
-                    _poi_max = max(poisson_res.get("home_win_prob", 33.3), poisson_res.get("draw_prob", 33.3), poisson_res.get("away_win_prob", 33.3))
-                    if _poi_max <= 36.5:
-                        _h_orig = raw["home_win_prob"]
-                        _a_orig = raw["away_win_prob"]
-                        _ha_sum = _h_orig + _a_orig
-                        _h_ratio = _h_orig / _ha_sum if _ha_sum > 0 else 0.5
-                        _a_ratio = _a_orig / _ha_sum if _ha_sum > 0 else 0.5
-                        _new_draw = min(max(raw["draw_prob"] + 15.0, 40.0), 60.0)
-                        _remainder = 100.0 - _new_draw
-                        _tot = _remainder * _h_ratio + _new_draw + _remainder * _a_ratio
-                        raw["home_win_prob"] = round(_remainder * _h_ratio / _tot * 100, 2)
-                        raw["draw_prob"]     = round(_new_draw / _tot * 100, 2)
-                        raw["away_win_prob"] = round(_remainder * _a_ratio / _tot * 100, 2)
-
-                else:
-                    raw = self.xgb.predict(home_team, away_team, date=stats_date, elo_info=elo_info, poisson_result=poisson_res, season=self.CURRENT_SEASON)
+                    # ELTÁVOLÍTVA: mechanikus Draw Override (poi_max ≤ 36.5 szabály)
+                    # Kiváltja: draw_tendency feature az XGB és Logisztikus modellekben.
+                    # A modell maga tanulja meg, mikor érdemes döntetlent jósolni –
+                    # nem egy érzékeny küszöbszabály dönti el.
 
                 res = self._format_ml_result(raw, poisson_res)
+
+            except RuntimeError as e:
+                # RuntimeError = modell nincs betanítva. NEM fallback-elünk Poissonra,
+                # mert a UI XGBoost/Hibrid névvel jelenítené meg a Poisson-eredményt.
+                logging.error(
+                    "ML predict végzetes hiba (%s) – modell betanítása szükséges: %s",
+                    algorithm, e,
+                )
+                return None
 
             except Exception as e:
                 logging.warning("ML predict hiba (%s): %s → Poisson fallback", algorithm, e)
@@ -471,7 +685,7 @@ class PredictionEngine:
             res["home_exp"] = max(0.1, round(home_exp, 2))
             res["away_exp"] = max(0.1, round(away_exp, 2))
 
-            if home_exp > 0 or away_exp > 0:
+            if home_exp >= 0 and away_exp >= 0:
                 res["extended"] = build_extended_markets(
                     res["home_exp"], res["away_exp"],
                     db=self.db, home_team=home_team, away_team=away_team, date=stats_date,
@@ -479,32 +693,33 @@ class PredictionEngine:
 
         return res
 
-    def _calc_poisson(self, home_team, away_team, h_rook, a_rook, stats_date) -> dict | None:
+    def _calc_poisson(self, home_team, away_team, h_rook, a_rook, stats_date, current_season=None) -> dict | None:
         """Poisson-predikció. Feljutó esetén baseline értékeket kever a hiányzó PL-előzmény helyett."""
+        if current_season is None:
+            current_season = self.CURRENT_SEASON
+
         if not h_rook and not a_rook:
-            res = self.poisson.calculate(home_team, away_team, season=self.CURRENT_SEASON, up_to_date=stats_date)
+            res = self.poisson.calculate(home_team, away_team, season=current_season, up_to_date=stats_date)
             if res is None:
-                scored, conceded = self.rookie.get_relegated_baseline(self.CURRENT_SEASON)
+                scored, conceded = self.rookie.get_relegated_baseline(current_season)
                 res = self.poisson.calculate_with_prior(home_team, away_team, scored * self.HOME_ADVANTAGE, conceded)
             return res
 
-        scored, conceded = self.rookie.get_promoted_baseline(self.CURRENT_SEASON)
+        scored, conceded = self.rookie.get_promoted_baseline(current_season)
 
         if h_rook and a_rook:
             return self.poisson.calculate_with_prior(home_team, away_team, scored * self.HOME_ADVANTAGE, scored)
 
         if h_rook:
-            a_att, _ = self.poisson._get_weighted_stats(away_team, False, self.CURRENT_SEASON, stats_date)
-            l_avg_h, l_avg_a = self.poisson._get_league_means(self.CURRENT_SEASON, stats_date)
+            a_att, _ = self.poisson._get_weighted_stats(away_team, False, current_season, stats_date)
+            l_avg_h, l_avg_a = self.poisson._get_league_means(current_season, stats_date)
             l_avg_h, l_avg_a = max(l_avg_h, 0.1), max(l_avg_a, 0.1)
-            # Az újonc hazai védelme gyenge → conceded az h_def proxy (több gólt kap)
             lambda_away = max(min((a_att / l_avg_a) * (conceded / l_avg_h) * l_avg_a, 6.0), 0.1)
             return self.poisson.calculate_with_prior(home_team, away_team, scored * self.HOME_ADVANTAGE, lambda_away)
 
-        h_att, _ = self.poisson._get_weighted_stats(home_team, True, self.CURRENT_SEASON, stats_date)
-        l_avg_h, l_avg_a = self.poisson._get_league_means(self.CURRENT_SEASON, stats_date)
+        h_att, _ = self.poisson._get_weighted_stats(home_team, True, current_season, stats_date)
+        l_avg_h, l_avg_a = self.poisson._get_league_means(current_season, stats_date)
         l_avg_h, l_avg_a = max(l_avg_h, 0.1), max(l_avg_a, 0.1)
-        # Az újonc vendég védelme gyenge → conceded az a_def proxy (hazai csapat több gólt lő)
         lambda_home = max(min((h_att / l_avg_h) * (conceded / l_avg_a) * l_avg_h * self.HOME_ADVANTAGE, 6.0), 0.1)
         return self.poisson.calculate_with_prior(home_team, away_team, lambda_home, scored)
 

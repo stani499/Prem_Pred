@@ -9,3 +9,6 @@ __pycache__/
 data/
 output/
 exports/
+
+# Streamlit konfigurációk
+.streamlit/

@@ -1,35 +1,8 @@
-/* ================================================================
-   style.css
-   Premier League Predikciós Rendszer – globális stíluslap
-
-   Tartalom:
-     1.  Betűtípusok
-     2.  Alap (root, box-sizing)
-     3.  Sidebar
-     4.  Tabek
-     5.  Gombok
-     6.  Input mezők
-     7.  Metrika kártyák
-     8.  Adattábla (DataFrame)
-     9.  Vegyes elemek (hr, details, alert, radio, scrollbar, footer)
-    10.  Egyedi komponensek
-          10a. Fejléc banner (.pl-header)
-          10b. Profil kártya (.profile-card, .profile-avatar, stb.)
-          10c. Statisztika kártya (.stat-card)
-          10d. Meccs kártya (.match-card, .vs-badge)
-          10e. Kiterjesztett piacok (.market-card, .score-pill)
-          10f. Fixture lista (.fixture-row, .fixture-badge-*)
-          10g. Előzmények (.history-header)
-          10h. Tabella (.standings-wrap, .standings-bg, stb.)
-================================================================ */
+/* style.css – Premier League Predikciós Rendszer */
 
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap');
 
-
-/* ────────────────────────────────────────────────────────────
-   1. Alap
-──────────────────────────────────────────────────────────── */
-
+/* ── Alap ── */
 .stApp {
     color: #e8e4f0;
     font-family: 'Inter', sans-serif;
@@ -39,11 +12,7 @@
     box-sizing: border-box;
 }
 
-
-/* ────────────────────────────────────────────────────────────
-   2. Sidebar
-──────────────────────────────────────────────────────────── */
-
+/* ── Sidebar ── */
 [data-testid="stSidebar"] {
     background: rgba(12, 9, 28, 0.97) !important;
     border-right: 1px solid rgba(120, 80, 220, 0.18) !important;
@@ -60,11 +29,7 @@
     color: #c8bfe8 !important;
 }
 
-
-/* ────────────────────────────────────────────────────────────
-   3. Tabek
-──────────────────────────────────────────────────────────── */
-
+/* ── Tabek ── */
 .stTabs [data-baseweb="tab-list"] {
     background: rgba(22, 16, 45, 0.7);
     border-radius: 14px;
@@ -89,11 +54,7 @@
     box-shadow: 0 2px 12px rgba(108, 63, 197, 0.4);
 }
 
-
-/* ────────────────────────────────────────────────────────────
-   4. Gombok
-──────────────────────────────────────────────────────────── */
-
+/* ── Gombok ── */
 .stButton>button {
     background: linear-gradient(135deg, #6c3fc5 0%, #9b59f5 100%);
     color: white;
@@ -117,7 +78,6 @@
     transform: translateY(0px);
 }
 
-/* Form submit gomb (zöld változat) */
 .stFormSubmitButton>button {
     background: linear-gradient(135deg, #00b894 0%, #00cec9 100%) !important;
     color: white !important;
@@ -134,11 +94,7 @@
     box-shadow: 0 8px 24px rgba(0, 184, 148, 0.45) !important;
 }
 
-
-/* ────────────────────────────────────────────────────────────
-   5. Input mezők
-──────────────────────────────────────────────────────────── */
-
+/* ── Input mezők ── */
 .stSelectbox [data-baseweb="select"]>div,
 .stTextInput>div>div>input {
     background: rgba(22, 16, 45, 0.8) !important;
@@ -147,11 +103,7 @@
     color: #e8e4f0 !important;
 }
 
-
-/* ────────────────────────────────────────────────────────────
-   6. Metrika kártyák
-──────────────────────────────────────────────────────────── */
-
+/* ── Metrika kártyák ── */
 div[data-testid="stMetric"] {
     background: rgba(22, 16, 45, 0.75) !important;
     backdrop-filter: blur(20px);
@@ -178,11 +130,7 @@ div[data-testid="stMetricValue"] {
     font-size: 28px !important;
 }
 
-
-/* ────────────────────────────────────────────────────────────
-   7. DataFrame
-──────────────────────────────────────────────────────────── */
-
+/* ── DataFrame ── */
 .stDataFrame {
     border-radius: 14px;
     overflow: hidden;
@@ -194,11 +142,7 @@ div[data-testid="stMetricValue"] {
     border-radius: 14px !important;
 }
 
-
-/* ────────────────────────────────────────────────────────────
-   8. Vegyes elemek
-──────────────────────────────────────────────────────────── */
-
+/* ── Vegyes elemek ── */
 hr {
     border-color: rgba(108, 63, 197, 0.2) !important;
     margin: 16px 0;
@@ -223,7 +167,6 @@ details {
     color: #c8b8ff !important;
 }
 
-/* Scrollbar */
 ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
@@ -238,7 +181,6 @@ details {
     border-radius: 3px;
 }
 
-/* Streamlit rendszerelemek elrejtése */
 div[data-testid="stStatusWidget"],
 footer {
     visibility: hidden !important;
@@ -249,7 +191,6 @@ header[data-testid="stHeader"] {
     box-shadow: none !important;
 }
 
-/* Sidebar toggle mindig látható */
 [data-testid="stSidebarCollapsedControl"],
 [data-testid="collapsedControl"] {
     visibility: visible !important;
@@ -257,13 +198,7 @@ header[data-testid="stHeader"] {
     display: flex !important;
 }
 
-
-/* ================================================================
-   10. Egyedi komponensek
-================================================================ */
-
-/* ── 10a. Fejléc banner ── */
-
+/* ── Fejléc banner (.pl-header) ── */
 .pl-header {
     background: linear-gradient(135deg, #1a0f3a 0%, #0d0920 50%, #120830 100%);
     border: 1px solid rgba(108, 63, 197, 0.35);
@@ -277,7 +212,6 @@ header[data-testid="stHeader"] {
     overflow: hidden;
 }
 
-/* Dekoratív radial gradient a fejléc jobb sarkában */
 .pl-header::before {
     content: '';
     position: absolute;
@@ -307,9 +241,7 @@ header[data-testid="stHeader"] {
     margin: 0;
 }
 
-
-/* ── 10b. Profil kártya ── */
-
+/* ── Profil kártya ── */
 .profile-card {
     background: linear-gradient(160deg, #1f1540 0%, #130d2a 100%);
     border: 1px solid rgba(108, 63, 197, 0.4);
@@ -320,7 +252,6 @@ header[data-testid="stHeader"] {
     overflow: hidden;
 }
 
-/* Dekoratív glow a kártya jobb alsó sarkában */
 .profile-card::after {
     content: '';
     position: absolute;
@@ -342,39 +273,9 @@ header[data-testid="stHeader"] {
     font-size: 30px;
     margin: 0 auto 14px;
     border: 3px solid rgba(155, 89, 245, 0.5);
-    box-shadow: 0 0 20px rgba(108, 63, 197, 0.4);
 }
 
 .profile-name {
-    font-family: 'Space Grotesk', sans-serif;
-    font-size: 20px;
-    font-weight: 700;
-    color: #fff;
-    margin: 0 0 4px;
-}
-
-.badge-analyst {
-    display: inline-block;
-    background: linear-gradient(135deg, #f39c12, #e67e22);
-    color: #000;
-    padding: 2px 10px;
-    border-radius: 20px;
-    font-size: 11px;
-    font-weight: 800;
-    letter-spacing: 0.5px;
-    margin-bottom: 16px;
-    text-transform: uppercase;
-}
-
-.level-label {
-    font-size: 12px;
-    color: #9988bb;
-    text-transform: uppercase;
-    letter-spacing: 1px;
-    margin-bottom: 4px;
-}
-
-.level-value {
     font-family: 'Space Grotesk', sans-serif;
     font-size: 22px;
     font-weight: 700;
@@ -382,12 +283,36 @@ header[data-testid="stHeader"] {
     margin-bottom: 8px;
 }
 
-/* XP progress bar */
+.badge-analyst {
+    display: inline-block;
+    border-radius: 20px;
+    padding: 4px 14px;
+    font-size: 12px;
+    font-weight: 700;
+    margin-bottom: 16px;
+}
+
+.level-label {
+    font-size: 11px;
+    color: #7766aa;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    margin-bottom: 4px;
+}
+
+.level-value {
+    font-family: 'Space Grotesk', sans-serif;
+    font-size: 42px;
+    font-weight: 700;
+    color: #fff;
+    line-height: 1;
+    margin-bottom: 12px;
+}
+
 .xp-bar-bg {
     background: rgba(108, 63, 197, 0.2);
     border-radius: 6px;
     height: 8px;
-    width: 100%;
     margin-bottom: 6px;
 }
 
@@ -404,9 +329,7 @@ header[data-testid="stHeader"] {
     font-weight: 600;
 }
 
-
-/* ── 10c. Statisztika kártya ── */
-
+/* ── Statisztika kártya ── */
 .stat-card {
     background: rgba(22, 16, 45, 0.8);
     border: 1px solid rgba(108, 63, 197, 0.25);
@@ -442,9 +365,7 @@ header[data-testid="stHeader"] {
     color: #665599;
 }
 
-
-/* ── 10d. Meccs kártya ── */
-
+/* ── Meccs kártya ── */
 .match-card {
     background: linear-gradient(160deg, #1a1035 0%, #110c28 100%);
     border: 1px solid rgba(108, 63, 197, 0.3);
@@ -480,7 +401,6 @@ header[data-testid="stHeader"] {
     color: #9b59f5;
 }
 
-/* Info dobozok a kártya alján */
 .section-title {
     font-family: 'Space Grotesk', sans-serif;
     font-size: 16px;
@@ -515,66 +435,7 @@ header[data-testid="stHeader"] {
     gap: 8px;
 }
 
-
-/* ── 10e. Kiterjesztett piacok ── */
-
-.market-card {
-    background: rgba(22, 16, 45, 0.75);
-    border: 1px solid rgba(108, 63, 197, 0.25);
-    border-radius: 14px;
-    padding: 16px 18px;
-    height: 100%;
-}
-
-.market-title {
-    font-size: 11px;
-    color: #9988bb;
-    text-transform: uppercase;
-    letter-spacing: 1px;
-    margin-bottom: 8px;
-}
-
-.market-row {
-    display: flex;
-    justify-content: space-between;
-    font-size: 14px;
-    color: #e8e4f0;
-    padding: 4px 0;
-    border-bottom: 1px solid rgba(108, 63, 197, 0.12);
-}
-
-.market-row:last-child {
-    border-bottom: none;
-}
-
-.market-row b {
-    color: #fff;
-}
-
-/* Eredmény pill (pl. "1-0  8%") */
-.score-pill {
-    display: inline-block;
-    background: rgba(108, 63, 197, 0.18);
-    border: 1px solid rgba(108, 63, 197, 0.35);
-    border-radius: 8px;
-    padding: 4px 10px;
-    margin: 3px 4px 3px 0;
-    font-family: 'Space Grotesk', sans-serif;
-    font-size: 13px;
-    font-weight: 700;
-    color: #fff;
-}
-
-.score-pill span {
-    color: #9b59f5;
-    font-weight: 500;
-    font-size: 11px;
-    margin-left: 6px;
-}
-
-
-/* ── 10f. Fixture lista ── */
-
+/* ── Fixture lista ── */
 .fixtures-header {
     font-family: 'Space Grotesk', sans-serif;
     font-size: 22px;
@@ -589,7 +450,6 @@ header[data-testid="stHeader"] {
     margin-bottom: 20px;
 }
 
-/* Napi fejléc a fixture csoporton belül */
 .fixture-day-label {
     font-family: 'Space Grotesk', sans-serif;
     font-size: 13px;
@@ -649,7 +509,6 @@ header[data-testid="stHeader"] {
     font-weight: 400;
 }
 
-/* Státusz badge-ek */
 .fixture-badge-played {
     background: rgba(46, 204, 113, 0.15);
     border: 1px solid rgba(46, 204, 113, 0.3);
@@ -684,9 +543,7 @@ header[data-testid="stHeader"] {
     font-size: 15px;
 }
 
-
-/* ── 10g. Előzmények ── */
-
+/* ── Előzmények ── */
 .history-header {
     font-family: 'Space Grotesk', sans-serif;
     font-size: 22px;
@@ -701,9 +558,7 @@ header[data-testid="stHeader"] {
     margin-bottom: 20px;
 }
 
-
-/* ── 10h. Tabella ── */
-
+/* ── Tabella ── */
 .standings-wrap {
     position: relative;
     border-radius: 20px;
@@ -711,7 +566,6 @@ header[data-testid="stHeader"] {
     border: 1px solid rgba(108, 63, 197, 0.3);
 }
 
-/* Elmosott stadion háttérkép */
 .standings-bg {
     position: absolute;
     inset: 0;
@@ -721,7 +575,6 @@ header[data-testid="stHeader"] {
     z-index: 1;
 }
 
-/* Sötét overlay a háttérkép fölé */
 .standings-overlay {
     position: absolute;
     inset: 0;
@@ -729,10 +582,561 @@ header[data-testid="stHeader"] {
     z-index: 2;
 }
 
-/* A tényleges tartalom a z-index csúcsán */
 .standings-content {
     position: relative;
     z-index: 3;
     padding: 24px;
     overflow-x: auto;
+}
+
+/* ── Kiszervezett osztályok (app.py-ból áthelyezve) ── */
+
+/* Forduló info sor (Tab 2) */
+.round-info {
+    font-size: 12px;
+    color: #7766aa;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    padding-top: 10px;
+}
+
+/* Szűrő felirat (Tab 4) */
+.filter-label {
+    color: #9988bb;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    margin-bottom: 4px;
+}
+
+/* Fixture összesítő info (Tab 4) */
+.fixture-summary {
+    padding-top: 22px;
+    font-size: 13px;
+    color: #7766aa;
+}
+
+/* Kredit egyenleg panel (Tab 6) */
+.credit-box {
+    background: rgba(0, 184, 148, 0.08);
+    border: 1px solid rgba(0, 184, 148, 0.3);
+    border-radius: 14px;
+    padding: 14px 20px;
+    margin-top: 12px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.credit-box-label {
+    font-size: 11px;
+    color: #7766aa;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    margin-bottom: 2px;
+}
+
+.credit-box-value {
+    font-family: 'Space Grotesk', sans-serif;
+    font-size: 22px;
+    font-weight: 700;
+    color: #00b894;
+}
+
+.credit-box-rules {
+    margin-left: auto;
+    font-size: 12px;
+    color: #554488;
+    line-height: 1.6;
+}
+
+/* Napló kártya (Tab 6) */
+.history-entry {
+    border-radius: 14px;
+    padding: 16px 20px;
+    margin-bottom: 10px;
+    border-left-width: 4px;
+    border-left-style: solid;
+}
+
+/* Napló chip (tipp jelző) */
+.history-chip {
+    border-radius: 8px;
+    padding: 3px 10px;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+/* Napló badge (XP, Kredit, Gépet vert stb.) */
+.history-badge {
+    border-radius: 20px;
+    padding: 2px 10px;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+/* H2H sor (Tab 3) */
+.h2h-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: rgba(22, 16, 45, 0.6);
+    border: 1px solid rgba(108, 63, 197, 0.15);
+    border-radius: 10px;
+    padding: 10px 16px;
+    margin-bottom: 6px;
+    font-size: 14px;
+}
+
+/* Forma box (Tab 3) */
+.form-box {
+    margin-top: 14px;
+    background: rgba(22, 16, 45, 0.7);
+    border: 1px solid rgba(108, 63, 197, 0.2);
+    border-radius: 12px;
+    padding: 14px 18px;
+}
+
+.form-box-label {
+    font-size: 11px;
+    color: #7766aa;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    margin-bottom: 6px;
+}
+
+/* Tippelt jelző pötty */
+.tipped-dot {
+    background: #2ecc71;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    display: inline-block;
+    margin-left: 6px;
+}
+
+/* Tippelt badge variációk */
+.badge-tipped {
+    background: rgba(46, 204, 113, 0.18);
+    border: 1px solid rgba(46, 204, 113, 0.35);
+    color: #2ecc71;
+    border-radius: 20px;
+    padding: 2px 10px;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.badge-tip-prompt {
+    background: rgba(108, 63, 197, 0.18);
+    border: 1px solid rgba(108, 63, 197, 0.35);
+    color: #9b59f5;
+    border-radius: 20px;
+    padding: 2px 10px;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+/* Tab 4: tippelt badge (kisebb) */
+.badge-tipped-sm {
+    background: rgba(46, 204, 113, 0.15);
+    border: 1px solid rgba(46, 204, 113, 0.3);
+    color: #2ecc71;
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.badge-tip-prompt-sm {
+    background: rgba(108, 63, 197, 0.12);
+    border: 1px solid rgba(108, 63, 197, 0.25);
+    color: #9b59f5;
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+
+/* ══ competition.py CSS osztályok ══ */
+
+/* Comp wrapper */
+.comp-wrapper {
+    margin: 0 0 28px 0;
+    padding: 32px;
+    background: linear-gradient(135deg, #0d0920 0%, #110c28 100%);
+    border: 1px solid rgba(155, 89, 245, 0.35);
+    border-radius: 24px;
+    position: relative;
+    overflow: hidden;
+}
+
+.comp-wrapper::before {
+    content: '';
+    position: absolute;
+    top: -60px;
+    right: -60px;
+    width: 300px;
+    height: 300px;
+    background: radial-gradient(circle, rgba(108, 63, 197, 0.2) 0%, transparent 70%);
+    pointer-events: none;
+}
+
+.comp-header {
+    display: flex;
+    align-items: flex-start;
+    gap: 16px;
+    margin-bottom: 0;
+    padding-bottom: 0;
+}
+
+.comp-title {
+    font-family: 'Space Grotesk', sans-serif;
+    font-size: 26px;
+    font-weight: 700;
+    color: #fff;
+    margin: 0 0 4px;
+}
+
+.comp-sub {
+    font-size: 13px;
+    color: #9988bb;
+    line-height: 1.6;
+}
+
+.comp-sub b {
+    color: #c8b8ff;
+}
+
+/* Scoreboard */
+.score-board {
+    display: flex;
+    gap: 16px;
+    margin-bottom: 8px;
+}
+
+.score-card {
+    flex: 1;
+    background: rgba(22, 16, 45, 0.85);
+    border: 1px solid rgba(108, 63, 197, 0.3);
+    border-radius: 18px;
+    padding: 24px 20px;
+    text-align: center;
+    position: relative;
+    overflow: hidden;
+    transition: transform 0.2s, border-color 0.2s;
+}
+
+.score-card:hover {
+    transform: translateY(-3px);
+    border-color: rgba(108, 63, 197, 0.6);
+}
+
+.score-card.human {
+    border-top: 4px solid #00b894;
+}
+
+.score-card.ai {
+    border-top: 4px solid #e17055;
+}
+
+.score-card.draw {
+    border-top: 4px solid #fdcb6e;
+}
+
+.score-label {
+    font-size: 13px;
+    color: #7766aa;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    margin-bottom: 10px;
+    font-weight: 700;
+}
+
+.score-value {
+    font-family: 'Space Grotesk', sans-serif;
+    font-size: 52px;
+    font-weight: 800;
+    color: #fff;
+    line-height: 1;
+}
+
+.score-pts {
+    font-size: 13px;
+    color: #9988bb;
+    margin-top: 6px;
+}
+
+.score-win-badge {
+    display: inline-block;
+    margin-top: 10px;
+    background: rgba(253, 203, 110, 0.2);
+    border: 1px solid rgba(253, 203, 110, 0.4);
+    color: #fdcb6e;
+    border-radius: 20px;
+    padding: 2px 12px;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.5px;
+}
+
+/* Mini stat sor */
+.mini-stats {
+    display: flex;
+    gap: 12px;
+    margin-top: 16px;
+    flex-wrap: wrap;
+}
+
+.mini-stat {
+    background: rgba(22, 16, 45, 0.7);
+    border: 1px solid rgba(108, 63, 197, 0.2);
+    border-radius: 12px;
+    padding: 12px 16px;
+    flex: 1;
+    min-width: 100px;
+    text-align: center;
+}
+
+.mini-stat-label {
+    font-size: 10px;
+    color: #7766aa;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    margin-bottom: 4px;
+}
+
+.mini-stat-val {
+    font-family: 'Space Grotesk', sans-serif;
+    font-size: 18px;
+    font-weight: 700;
+    color: #fff;
+}
+
+/* Match sorok */
+.match-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: rgba(22, 16, 45, 0.6);
+    border: 1px solid rgba(108, 63, 197, 0.15);
+    border-radius: 12px;
+    padding: 12px 20px;
+    margin-bottom: 8px;
+    font-size: 14px;
+    transition: border-color 0.2s;
+}
+
+.match-row:hover {
+    border-color: rgba(108, 63, 197, 0.4);
+}
+
+.match-row.winner-human {
+    border-left: 3px solid #00b894;
+}
+
+.match-row.winner-ai {
+    border-left: 3px solid #e17055;
+}
+
+.match-row.winner-draw {
+    border-left: 3px solid #fdcb6e;
+}
+
+.match-name {
+    color: #fff;
+    font-weight: 700;
+    min-width: 180px;
+    font-size: 13px;
+}
+
+.match-date {
+    color: #554488;
+    font-size: 11px;
+    margin-top: 2px;
+}
+
+.match-real {
+    color: #c8b8ff;
+    font-weight: 700;
+    min-width: 90px;
+    text-align: center;
+}
+
+.tip-box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-width: 110px;
+}
+
+.tip-val {
+    font-weight: 700;
+    color: #fff;
+    font-size: 12px;
+    text-align: center;
+}
+
+.pts-badge {
+    border-radius: 12px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 700;
+    margin-top: 4px;
+}
+
+.pts-perfect {
+    background: rgba(253, 203, 110, 0.2);
+    color: #fdcb6e;
+    border: 1px solid rgba(253, 203, 110, 0.4);
+}
+
+.pts-gk {
+    background: rgba(0, 206, 201, 0.15);
+    color: #00cec9;
+    border: 1px solid rgba(0, 206, 201, 0.35);
+}
+
+.pts-good {
+    background: rgba(46, 204, 113, 0.2);
+    color: #2ecc71;
+    border: 1px solid rgba(46, 204, 113, 0.4);
+}
+
+.pts-btts {
+    background: rgba(116, 185, 255, 0.15);
+    color: #74b9ff;
+    border: 1px solid rgba(116, 185, 255, 0.35);
+}
+
+.pts-bad {
+    background: rgba(231, 76, 60, 0.1);
+    color: #e74c3c;
+    border: 1px solid rgba(231, 76, 60, 0.2);
+}
+
+/* Section header */
+.section-hdr {
+    font-family: 'Space Grotesk', sans-serif;
+    font-weight: 700;
+    color: #c8b8ff;
+    font-size: 16px;
+    margin: 28px 0 14px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid rgba(108, 63, 197, 0.2);
+}
+
+/* Leaderboard table header */
+.lb-header {
+    display: flex;
+    color: #7766aa;
+    font-size: 11px;
+    text-transform: uppercase;
+    font-weight: 700;
+    padding: 0 20px;
+    margin-bottom: 8px;
+    letter-spacing: 0.5px;
+}
+
+/* Achievement badges */
+.achievement-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 12px;
+}
+
+.achievement {
+    background: rgba(22, 16, 45, 0.8);
+    border: 1px solid rgba(108, 63, 197, 0.25);
+    border-radius: 14px;
+    padding: 14px 18px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex: 1;
+    min-width: 200px;
+    transition: border-color 0.2s;
+}
+
+.achievement:hover {
+    border-color: rgba(108, 63, 197, 0.5);
+}
+
+.achievement.unlocked {
+    border-color: rgba(253, 203, 110, 0.4);
+    background: rgba(253, 203, 110, 0.06);
+}
+
+.achievement-icon {
+    font-size: 28px;
+}
+
+.achievement-name {
+    font-weight: 700;
+    color: #fff;
+    font-size: 13px;
+}
+
+.achievement-desc {
+    font-size: 11px;
+    color: #7766aa;
+    margin-top: 2px;
+}
+
+.achievement.locked .achievement-icon {
+    filter: grayscale(1);
+    opacity: 0.4;
+}
+
+.achievement.locked .achievement-name {
+    color: #554488;
+}
+
+/* Form streak indicators */
+.streak-row {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+}
+
+.streak-pill {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 800;
+    flex-shrink: 0;
+}
+
+.streak-h {
+    background: rgba(46, 204, 113, 0.25);
+    color: #2ecc71;
+    border: 1px solid rgba(46, 204, 113, 0.4);
+}
+
+.streak-a {
+    background: rgba(231, 76, 60, 0.2);
+    color: #e74c3c;
+    border: 1px solid rgba(231, 76, 60, 0.35);
+}
+
+.streak-d {
+    background: rgba(253, 203, 110, 0.2);
+    color: #fdcb6e;
+    border: 1px solid rgba(253, 203, 110, 0.35);
+}
+
+.streak-p {
+    background: rgba(0, 206, 201, 0.2);
+    color: #00cec9;
+    border: 1px solid rgba(0, 206, 201, 0.35);
 }

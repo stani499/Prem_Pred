@@ -2,7 +2,6 @@
 competition.py  –  Ember vs. Gép Bajnokság
 ==========================================
 Önálló modul az „Ember vs. Gép" versenyképernyőhöz. Feladatai:
-  • CSS-stílusok injektálása a Streamlit-be (inject_competition_css)
   • Pontszám összesítése a tippelési napló alapján (_compute_summary)
   • Scoreboard és statisztikák megjelenítése (_render_scoreboard)
   • Meccs-napló renderelése táblázatos formában (_render_match_history)
@@ -11,10 +10,13 @@ competition.py  –  Ember vs. Gép Bajnokság
 
 PONTOZÁS:
   Helyes kimenetel (1X2)       → +3 pont
-  Helyes gólkülönbség (GK)     → +1 pont (ha kimenetel helyes, de nem pontos végeredmény)
-  Pontos végeredmény           → +2 bónusz (összesen 5 pont az alap 3-on felül)
+  Pontos végeredmény           → +2 bónusz (összesen 5 pont)
   Helyes BTTS                  → +1 pont
-  Max pontszám meccsenként     → 6 pont
+  Max pontszám meccsenként     → 5 pont
+
+CSS:  inject_competition_css() ELTÁVOLÍTVA – az összes osztály átkerült style.css-be.
+Badge: _pts_badge() ELTÁVOLÍTVA – pts_badge() most ui_components.py-ban él;
+       importáljuk onnan.
 """
 import streamlit as st
 import pandas as pd
@@ -22,143 +24,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 from datetime import datetime
 
-
-# ══════════════════════════════════════════════════════════════
-#  CSS
-# ══════════════════════════════════════════════════════════════
-def inject_competition_css():
-    st.markdown("""
-    <style>
-    .comp-wrapper {
-        margin: 0 0 28px 0; padding: 32px;
-        background: linear-gradient(135deg, #0d0920 0%, #110c28 100%);
-        border: 1px solid rgba(155, 89, 245, 0.35);
-        border-radius: 24px; position: relative; overflow: hidden;
-    }
-    .comp-wrapper::before {
-        content: ''; position: absolute; top: -60px; right: -60px;
-        width: 300px; height: 300px;
-        background: radial-gradient(circle, rgba(108,63,197,0.2) 0%, transparent 70%);
-        pointer-events: none;
-    }
-    .comp-header {
-        display: flex; align-items: flex-start; gap: 16px;
-        margin-bottom: 0; padding-bottom: 0;
-    }
-    .comp-title {
-        font-family: 'Space Grotesk', sans-serif; font-size: 26px;
-        font-weight: 700; color: #fff; margin: 0 0 4px;
-    }
-    .comp-sub { font-size: 13px; color: #9988bb; line-height: 1.6; }
-    .comp-sub b { color: #c8b8ff; }
-
-    /* Scoreboard */
-    .score-board { display: flex; gap: 16px; margin-bottom: 8px; }
-    .score-card {
-        flex: 1; background: rgba(22, 16, 45, 0.85);
-        border: 1px solid rgba(108, 63, 197, 0.3);
-        border-radius: 18px; padding: 24px 20px; text-align: center;
-        position: relative; overflow: hidden; transition: transform 0.2s, border-color 0.2s;
-    }
-    .score-card:hover { transform: translateY(-3px); border-color: rgba(108,63,197,0.6); }
-    .score-card.human { border-top: 4px solid #00b894; }
-    .score-card.ai    { border-top: 4px solid #e17055; }
-    .score-card.draw  { border-top: 4px solid #fdcb6e; }
-    .score-label {
-        font-size: 13px; color: #7766aa; text-transform: uppercase;
-        letter-spacing: 1px; margin-bottom: 10px; font-weight: 700;
-    }
-    .score-value {
-        font-family: 'Space Grotesk', sans-serif; font-size: 52px;
-        font-weight: 800; color: #fff; line-height: 1;
-    }
-    .score-pts { font-size: 13px; color: #9988bb; margin-top: 6px; }
-    .score-win-badge {
-        display: inline-block; margin-top: 10px;
-        background: rgba(253,203,110,0.2); border: 1px solid rgba(253,203,110,0.4);
-        color: #fdcb6e; border-radius: 20px; padding: 2px 12px;
-        font-size: 11px; font-weight: 800; letter-spacing: 0.5px;
-    }
-
-    /* Mini stat row */
-    .mini-stats { display: flex; gap: 12px; margin-top: 16px; flex-wrap: wrap; }
-    .mini-stat {
-        background: rgba(22,16,45,0.7); border: 1px solid rgba(108,63,197,0.2);
-        border-radius: 12px; padding: 12px 16px; flex: 1; min-width: 100px; text-align: center;
-    }
-    .mini-stat-label { font-size: 10px; color: #7766aa; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 4px; }
-    .mini-stat-val { font-family: 'Space Grotesk', sans-serif; font-size: 18px; font-weight: 700; color: #fff; }
-
-    /* Match rows */
-    .match-row {
-        display: flex; align-items: center; justify-content: space-between;
-        background: rgba(22, 16, 45, 0.6); border: 1px solid rgba(108, 63, 197, 0.15);
-        border-radius: 12px; padding: 12px 20px; margin-bottom: 8px;
-        font-size: 14px; transition: border-color 0.2s;
-    }
-    .match-row:hover { border-color: rgba(108, 63, 197, 0.4); }
-    .match-row.winner-human { border-left: 3px solid #00b894; }
-    .match-row.winner-ai    { border-left: 3px solid #e17055; }
-    .match-row.winner-draw  { border-left: 3px solid #fdcb6e; }
-    .match-name { color: #fff; font-weight: 700; min-width: 180px; font-size: 13px; }
-    .match-date { color: #554488; font-size: 11px; margin-top: 2px; }
-    .match-real { color: #c8b8ff; font-weight: 700; min-width: 90px; text-align: center; }
-    .tip-box {
-        display: flex; flex-direction: column; align-items: center; min-width: 110px;
-    }
-    .tip-val { font-weight: 700; color: #fff; font-size: 12px; text-align: center; }
-    .pts-badge {
-        border-radius: 12px; padding: 2px 8px;
-        font-size: 11px; font-weight: 700; margin-top: 4px;
-    }
-    .pts-perfect { background: rgba(253,203,110,0.2); color: #fdcb6e; border: 1px solid rgba(253,203,110,0.4); }
-    .pts-gk      { background: rgba(0,206,201,0.15);  color: #00cec9; border: 1px solid rgba(0,206,201,0.35); }
-    .pts-good    { background: rgba(46,204,113,0.2);  color: #2ecc71; border: 1px solid rgba(46,204,113,0.4); }
-    .pts-btts    { background: rgba(116,185,255,0.15); color: #74b9ff; border: 1px solid rgba(116,185,255,0.35); }
-    .pts-bad     { background: rgba(231,76,60,0.1);   color: #e74c3c; border: 1px solid rgba(231,76,60,0.2); }
-
-    /* Section header */
-    .section-hdr {
-        font-family: 'Space Grotesk', sans-serif; font-weight: 700;
-        color: #c8b8ff; font-size: 16px; margin: 28px 0 14px;
-        display: flex; align-items: center; gap: 8px;
-        padding-bottom: 8px; border-bottom: 1px solid rgba(108,63,197,0.2);
-    }
-
-    /* Leaderboard table header */
-    .lb-header {
-        display: flex; color: #7766aa; font-size: 11px; text-transform: uppercase;
-        font-weight: 700; padding: 0 20px; margin-bottom: 8px; letter-spacing: 0.5px;
-    }
-
-    /* Achievement badges */
-    .achievement-grid { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
-    .achievement {
-        background: rgba(22,16,45,0.8); border: 1px solid rgba(108,63,197,0.25);
-        border-radius: 14px; padding: 14px 18px; display: flex; align-items: center;
-        gap: 12px; flex: 1; min-width: 200px; transition: border-color 0.2s;
-    }
-    .achievement:hover { border-color: rgba(108,63,197,0.5); }
-    .achievement.unlocked { border-color: rgba(253,203,110,0.4); background: rgba(253,203,110,0.06); }
-    .achievement-icon { font-size: 28px; }
-    .achievement-name { font-weight: 700; color: #fff; font-size: 13px; }
-    .achievement-desc { font-size: 11px; color: #7766aa; margin-top: 2px; }
-    .achievement.locked .achievement-icon { filter: grayscale(1); opacity: 0.4; }
-    .achievement.locked .achievement-name { color: #554488; }
-
-    /* Form streak indicators */
-    .streak-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
-    .streak-pill {
-        width: 32px; height: 32px; border-radius: 8px; display: flex;
-        align-items: center; justify-content: center; font-size: 11px;
-        font-weight: 800; flex-shrink: 0;
-    }
-    .streak-h { background: rgba(46,204,113,0.25);  color: #2ecc71; border: 1px solid rgba(46,204,113,0.4); }
-    .streak-a { background: rgba(231,76,60,0.2);    color: #e74c3c; border: 1px solid rgba(231,76,60,0.35); }
-    .streak-d { background: rgba(253,203,110,0.2);  color: #fdcb6e; border: 1px solid rgba(253,203,110,0.35); }
-    .streak-p { background: rgba(0,206,201,0.2);    color: #00cec9; border: 1px solid rgba(0,206,201,0.35); }
-    </style>
-    """, unsafe_allow_html=True)
+from view.ui_components import pts_badge as _pts_badge   # átnevezve, visszafelé kompatibilis
 
 
 # ══════════════════════════════════════════════════════════════
@@ -172,50 +38,48 @@ def calculate_points(tip_outcome: str, real_outcome: str,
 
     Pontozás:
       +3  helyes kimenetel (1X2)
-      +1  helyes gólkülönbség (de nem pontos végeredmény) — csak ha a kimenetel is stimmel
-      +2  pontos végeredmény (felváltja a GK bónuszt, összesen 3+2=5)
+      +2  pontos végeredmény (összesen 3+2=5)
       +1  helyes BTTS
-      Max: 6 pont / meccs
+      Max: 5 pont / meccs
+
+    Megjegyzés: GK (gólkülönbség) bónusz szándékosan el lett távolítva,
+    mert 0-0 tipp vs 1-1 valós eredménynél is teljesült volna (gk = 0 mindkét esetben).
     """
     pts = 0
     breakdown = []
 
     # 1. Kimenetel
-    outcome_correct = (tip_outcome == real_outcome)
+    # Üres string guard: ha tip_outcome üres, nem adunk pontot ("" == "" lenne True)
+    outcome_correct = bool(tip_outcome) and (tip_outcome == real_outcome)
     if outcome_correct:
         pts += 3
         breakdown.append("kimenetel")
 
-    # 2. Pontos végeredmény / gólkülönbség bónusz
+    # 2. Pontos végeredmény bónusz 
     exact_score = False
-    gk_bonus = False
     if tip_score and real_score and "-" in tip_score and "-" in real_score:
-        tip_parts  = tip_score.split("-")
-        real_parts = real_score.split("-")
-        try:
-            tip_hg,  tip_ag  = int(tip_parts[0]),  int(tip_parts[1])
-            real_hg, real_ag = int(real_parts[0]), int(real_parts[1])
-            tip_gk  = tip_hg  - tip_ag
-            real_gk = real_hg - real_ag
+        if tip_score == real_score and outcome_correct:
+            pts += 2
+            exact_score = True
+            breakdown.append("pontos végeredmény")
 
-            if tip_score == real_score:
-                # Pontos végeredmény: +2 bónusz (összesen 5 ha kimenetel is stimmel)
-                pts += 2
-                exact_score = True
-                breakdown.append("pontos végeredmény")
-            elif outcome_correct and tip_gk == real_gk:
-                # Helyes gólkülönbség (pl. 2-1 vs 3-2): +1 bónusz
-                pts += 1
-                gk_bonus = True
-                breakdown.append("gólkülönbség")
-        except (ValueError, IndexError):
+    # 3. BTTS (+1 pont)
+    btts_correct = False
+    
+    actual_tip_btts = tip_btts
+    if tip_score and "-" in tip_score:
+        try:
+            h_goal, a_goal = tip_score.split("-")
+            if int(h_goal.strip()) > 0 and int(a_goal.strip()) > 0:
+                actual_tip_btts = "Igen"
+            else:
+                actual_tip_btts = "Nem"
+        except ValueError:
             pass
 
-    # 3. BTTS
-    btts_correct = False
-    if tip_btts and real_btts:
-        btts_correct = (tip_btts == real_btts)
-        if btts_correct:
+    if actual_tip_btts and real_btts and actual_tip_btts in ["Igen", "Nem"] and real_btts in ["Igen", "Nem"]:
+        btts_correct = (actual_tip_btts == real_btts)
+        if btts_correct: 
             pts += 1
             breakdown.append("BTTS")
 
@@ -223,30 +87,9 @@ def calculate_points(tip_outcome: str, real_outcome: str,
         "points": pts,
         "outcome_correct": outcome_correct,
         "exact_score": exact_score,
-        "gk_bonus": gk_bonus,
         "btts_correct": btts_correct,
         "breakdown": breakdown,
     }
-
-
-def _pts_badge(pts: int, result: dict | None = None) -> str:
-    """
-    Pont-badge HTML a match history sorban – inline styles only.
-
-    Prioritás: exact_score > gk_bonus > kimenetel > BTTS > 0 pont.
-    A flag-eket (exact_score, gk_bonus) nézzük elsősorban, nem a pontszámot,
-    hogy a GK+BTTS kombináció (pts=5) ne kapjon tévesen pontos végeredmény badge-t.
-    """
-    base = "display:inline-block;border-radius:12px;padding:3px 10px;font-size:11px;font-weight:700;margin-top:2px;"
-    if result and result.get("exact_score"):
-        return f'<div style="{base}background:rgba(253,203,110,0.2);color:#fdcb6e;border:1px solid rgba(253,203,110,0.4);">⭐ +{pts} (Pontos végeredmény!)</div>'
-    if result and result.get("gk_bonus"):
-        return f'<div style="{base}background:rgba(0,206,201,0.15);color:#00cec9;border:1px solid rgba(0,206,201,0.35);">🎯 +{pts} (GK bónusz)</div>'
-    if pts >= 3:
-        return f'<div style="{base}background:rgba(46,204,113,0.2);color:#2ecc71;border:1px solid rgba(46,204,113,0.4);">✅ +{pts} (Kimenetel)</div>'
-    if pts >= 1:
-        return f'<div style="{base}background:rgba(116,185,255,0.15);color:#74b9ff;border:1px solid rgba(116,185,255,0.35);">🔵 +{pts} (BTTS)</div>'
-    return f'<div style="{base}background:rgba(231,76,60,0.1);color:#e74c3c;border:1px solid rgba(231,76,60,0.2);">✗ 0 Pont</div>'
 
 
 # ══════════════════════════════════════════════════════════════
@@ -263,8 +106,6 @@ def _compute_summary(history: list) -> dict:
     a_correct = sum(1 for h in played if h.get("computer_points", 0) >= 3)
 
     # Telitalálat = pontos végeredmény flag (nem pontszám-küszöb!).
-    # Pontszám-alapú detektálás félrevisz: pl. 3 (kimenetel) + 1 (BTTS) = 4 pt
-    # pontszám alapján GK-nak látszana, holott GK bónusz nem volt.
     h_perfect = sum(1 for h in played if h.get("u_result", {}).get("exact_score", False))
     a_perfect = sum(1 for h in played if h.get("c_result", {}).get("exact_score", False))
 
@@ -272,7 +113,7 @@ def _compute_summary(history: list) -> dict:
     h_gk = sum(1 for h in played if h.get("u_result", {}).get("gk_bonus", False))
     a_gk = sum(1 for h in played if h.get("c_result", {}).get("gk_bonus", False))
 
-    # BTTS-t találta el (van 1 pontos betét)
+    # BTTS-t találta el
     h_btts = sum(1 for h in played if h.get("user_btts_correct", False))
     a_btts = sum(1 for h in played if h.get("ai_btts_correct", False))
 
@@ -300,7 +141,6 @@ def _compute_summary(history: list) -> dict:
 #  SCOREBOARD
 # ══════════════════════════════════════════════════════════════
 def _render_scoreboard(s: dict, username: str):
-    
 
     col_h, col_mid, col_a = st.columns([1, 0.45, 1], gap="small")
 
@@ -393,7 +233,6 @@ def _render_mini_stats(s: dict):
         </div>
     </div>
     """, unsafe_allow_html=True)
-
 
 
 # ══════════════════════════════════════════════════════════════
@@ -502,10 +341,8 @@ def _render_match_history(history: list):
         real  = h.get("real_result", "—")
         score = h.get("real_score", "")
 
-        # A _pts_badge() flag-alapú logikát használ (exact_score / gk_bonus),
-        # így GK+BTTS kombináció esetén is helyes badge jelenik meg.
-        u_badge = _pts_badge(u_pts, h.get("u_result"))
-        a_badge = _pts_badge(a_pts, h.get("c_result"))
+        u_badge = _pts_badge(u_pts, h.get("u_result"), h.get("btts_tip", ""))
+        a_badge = _pts_badge(a_pts, h.get("c_result"), h.get("computer_btts_tip", ""))
 
         html += (
             '<div style="display:flex;background:' + bg + ';border-bottom:1px solid rgba(108,63,197,0.08);">'
@@ -532,7 +369,7 @@ def _render_match_history(history: list):
 
 
 def render_competition_tab(profile: dict):
-    inject_competition_css()
+    # CSS már a style.css-ben van – inject_competition_css() hívás eltávolítva.
     history  = profile.get("history", [])
     s        = _compute_summary(history)
     username = profile.get("username", "Te")
@@ -555,12 +392,6 @@ def render_competition_tab(profile: dict):
                         <div style="display:flex;align-items:center;gap:8px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:8px 14px;">
                             <div style="width:28px;height:28px;border-radius:50%;flex-shrink:0;background:rgba(46,204,113,0.2);color:#2ecc71;border:1px solid rgba(46,204,113,0.35);display:flex;align-items:center;justify-content:center;font-family:'Space Grotesk',sans-serif;font-size:12px;font-weight:800;">+3</div>
                             <span style="font-size:12px;color:#c8b8ff;"><b style="color:#fff;">Helyes</b> kimenetel</span>
-                        </div>
-                    </td>
-                    <td style="white-space:nowrap;">
-                        <div style="display:flex;align-items:center;gap:8px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:8px 14px;">
-                            <div style="width:28px;height:28px;border-radius:50%;flex-shrink:0;background:rgba(0,206,201,0.2);color:#00cec9;border:1px solid rgba(0,206,201,0.35);display:flex;align-items:center;justify-content:center;font-family:'Space Grotesk',sans-serif;font-size:12px;font-weight:800;">+1</div>
-                            <span style="font-size:12px;color:#c8b8ff;"><b style="color:#fff;">GK</b> bónusz</span>
                         </div>
                     </td>
                     <td style="white-space:nowrap;">
@@ -595,11 +426,10 @@ def render_competition_tab(profile: dict):
         st.info("ℹ️ Még nincs lezárt tipped a bajnokságban. Menj a **🎯 Tippjáték** fülre, és indítsd el a versenyt!")
         return
 
-    # ── Scoreboard (with embedded per-card stats) ──
+    # ── Scoreboard ──
     _render_scoreboard(s, username)
 
     st.markdown("<br>", unsafe_allow_html=True)
-
 
     # ── Meccs napló ──
     _render_match_history(history)

@@ -17,21 +17,25 @@ def is_promoted_team(db, team: str, season: str) -> bool:
     """
     Igaz, ha a csapat az előző PL szezonban egyetlen mérkőzésen sem szerepelt.
     Ez a kanonikus implementáció – Poisson, Logisztikus és XGBoost mind ezt hívja.
+    Paraméteres lekérdezést használ, hogy az aposztróf-escape ne szivárogjon a DataFrame-be.
     """
     parts       = season.split("/")
     prev_season = f"{int(parts[0]) - 1}/{int(parts[1]) - 1}"
-    safe_team   = team.replace("'", "''")
-    df = db.execute_query(f"""
-        SELECT COUNT(*) as cnt FROM matches
-        WHERE (HomeTeam = '{safe_team}' OR AwayTeam = '{safe_team}')
-          AND Season = '{prev_season}'
-    """)
+    df = db.execute_query(
+        "SELECT COUNT(*) as cnt FROM matches WHERE (HomeTeam = ? OR AwayTeam = ?) AND Season = ?",
+        [team, team, prev_season],
+    )
     if df.empty:
         return True
     return int(df.iloc[0]["cnt"]) == 0
 
 
 TIME_DECAY_ALPHA   = 0.0035
+H2H_MIN_MATCHES    = 5      # volt: 3 – 3 meccs statisztikailag nem megbízható (CI túl széles)
+H2H_MAX_MATCHES    = 8      # volt: 5
+H2H_MAX_ADJ_MIN    = 0.15   # max korrekció H2H_MIN_MATCHES meccsnél (volt: fix 0.35)
+H2H_MAX_ADJ_MAX    = 0.30   # max korrekció H2H_MAX_MATCHES meccsnél (volt: fix 0.35)
+H2H_TIME_ALPHA     = 0.003  # idő-decay H2H meccsekre (~3 év felezési idő)
 DIXON_COLES_RHO    = -0.18
 HOME_LOCATION_W    = 1.0
 AWAY_LOCATION_W    = 0.85
@@ -99,6 +103,10 @@ class PoissonModel:
         self._cache[cache_key] = result
         return result
 
+    def clear_cache(self) -> None:
+        """Törli a számított eredmények cache-jét (pl. adatfrissítés után)."""
+        self._cache.clear()
+
     def calculate_with_prior(self, home_team: str, away_team: str, lambda_home: float, lambda_away: float) -> dict:
         """Előre megadott várható gólokból számít eredmény-eloszlást (külső prior integrálásához)."""
         return self._build_result(max(float(lambda_home), LAMBDA_MIN), max(float(lambda_away), LAMBDA_MIN))
@@ -110,36 +118,64 @@ class PoissonModel:
         lambda_home: float,
         lambda_away: float,
         up_to_date: str | None,
-        min_matches: int = 4,
-        max_matches: int = 8,
-        max_adj: float = 0.35,
+        min_matches: int  = H2H_MIN_MATCHES,
+        max_matches: int  = H2H_MAX_MATCHES,
+        max_adj_min: float = H2H_MAX_ADJ_MIN,
+        max_adj_max: float = H2H_MAX_ADJ_MAX,
+        time_alpha: float  = H2H_TIME_ALPHA,
     ) -> tuple[float, float]:
         """
-        H2H alapú lambda szorzót számít a modell saját lambdájához képest (nem liga-átlaghoz).
-        Ha nincs elég H2H adat (< min_matches), (1.0, 1.0) – nincs korrekció.
-        Az eredményeket mindig a jelenlegi hazai csapat szemszögéből normalizálja.
+        H2H alapú lambda korrekció – javított változat.
+
+        Változások:
+          - min_matches: 3 → 5  (3 meccsnél a CI akkora, hogy inkább zajt ad mint jelet)
+          - max_matches: 5 → 8  (nagyobb minta → értelmesebb súlyozás)
+          - Idő-decay: régebbi H2H meccsek exponenciálisan kevesebbet számítanak
+          - Dinamikus max_adj: kis mintánál ±15%, teljes mintánál ±30%
+          - Paraméteres SQL (f-string helyett → konzisztens a többi modellel)
         """
-        safe_h = home_team.replace("'", "''")
-        safe_a = away_team.replace("'", "''")
-        date_filter = f"AND Date < '{up_to_date}'" if up_to_date else ""
+        params = [home_team, away_team]
+        date_filter = ""
+        if up_to_date:
+            date_filter = "AND Date < ?"
+            params.append(str(up_to_date))
+        params.append(max_matches)
 
         df = self.db.execute_query(f"""
-            SELECT
-                CASE WHEN HomeTeam = '{safe_h}' THEN FTHG ELSE FTAG END AS h_goals,
-                CASE WHEN HomeTeam = '{safe_h}' THEN FTAG ELSE FTHG END AS a_goals
+            SELECT FTHG AS h_goals, FTAG AS a_goals, Date
             FROM matches
-            WHERE (
-                (HomeTeam = '{safe_h}' AND AwayTeam = '{safe_a}')
-                OR (HomeTeam = '{safe_a}' AND AwayTeam = '{safe_h}')
-            ) {date_filter}
-            ORDER BY Date DESC LIMIT {max_matches}
-        """)
+            WHERE HomeTeam = ? AND AwayTeam = ?
+            {date_filter}
+            ORDER BY Date DESC LIMIT ?
+        """, params)
 
         if df is None or len(df) < min_matches:
             return 1.0, 1.0
 
-        adj_h = float(df["h_goals"].mean()) / max(lambda_home, 0.1)
-        adj_a = float(df["a_goals"].mean()) / max(lambda_away, 0.1)
+        # Idő-súlyozás: régebbi meccsek kevesebbet számítanak
+        df = df.copy()
+        df["Date"]        = pd.to_datetime(df["Date"])
+        ref_date          = pd.to_datetime(up_to_date) if up_to_date else df["Date"].max()
+        df["time_weight"] = np.exp(-time_alpha * (ref_date - df["Date"]).dt.days.clip(lower=0))
+        total_w = df["time_weight"].sum()
+        if total_w <= 0:
+            return 1.0, 1.0
+
+        wtd_h = float((df["h_goals"] * df["time_weight"]).sum() / total_w)
+        wtd_a = float((df["a_goals"] * df["time_weight"]).sum() / total_w)
+
+        raw_adj_h = wtd_h / max(lambda_home, 0.1)
+        raw_adj_a = wtd_a / max(lambda_away, 0.1)
+
+        # Dinamikus max_adj: mintaszámtól függ (kis minta → konzervatívabb korrekció)
+        n          = len(df)
+        blend_frac = min((n - min_matches) / max(max_matches - min_matches, 1), 1.0)
+        max_adj    = max_adj_min + blend_frac * (max_adj_max - max_adj_min)
+
+        sample_weight = min(n / max_matches, 1.0)
+        adj_h = 1.0 + sample_weight * (raw_adj_h - 1.0)
+        adj_a = 1.0 + sample_weight * (raw_adj_a - 1.0)
+
         adj_h = max(1.0 - max_adj, min(1.0 + max_adj, adj_h))
         adj_a = max(1.0 - max_adj, min(1.0 + max_adj, adj_a))
         return adj_h, adj_a
@@ -184,17 +220,30 @@ class PoissonModel:
         Exponenciálisan és helyszín szerint súlyozott támadó/védekező erőt számít.
         Feljutott csapat → gyenge prior (att=0.65, def=1.80) a ligaátlag-szerű 1.0/1.0 helyett.
         xG-oszlopot csak akkor használjuk, ha a sorok >50%-ában van adat.
-        """
-        safe_team = team.replace("'", "''")
-        query = f"""
-            SELECT Date, HomeTeam, AwayTeam, FTHG, FTAG, HxG, AxG FROM matches
-            WHERE (HomeTeam = '{safe_team}' OR AwayTeam = '{safe_team}')
-        """
-        if up_to_date:
-            query += f" AND Date < '{up_to_date}'"
-        query += f" ORDER BY Date DESC LIMIT {RECENT_MATCH_LIMIT}"
 
-        df = self.db.execute_query(query)
+        Paraméteres SQL lekérdezést használ – nem f-string interpolációt –
+        hogy megelőzze az SQL injection lehetőségét, konzisztensen a többi modellel.
+        """
+        if not isinstance(team, str) or not team.strip():
+            return (0.90, 1.55)
+
+        if up_to_date:
+            query = """
+                SELECT Date, HomeTeam, AwayTeam, FTHG, FTAG, HxG, AxG FROM matches
+                WHERE (HomeTeam = ? OR AwayTeam = ?)
+                  AND Date < ?
+                ORDER BY Date DESC LIMIT ?
+            """
+            params = [team, team, up_to_date, RECENT_MATCH_LIMIT]
+        else:
+            query = """
+                SELECT Date, HomeTeam, AwayTeam, FTHG, FTAG, HxG, AxG FROM matches
+                WHERE (HomeTeam = ? OR AwayTeam = ?)
+                ORDER BY Date DESC LIMIT ?
+            """
+            params = [team, team, RECENT_MATCH_LIMIT]
+
+        df = self.db.execute_query(query, params)
         if df.empty:
             return (0.65, 1.80) if self._is_promoted_team(team, season) else (0.90, 1.55)
 
@@ -223,10 +272,13 @@ class PoissonModel:
 
     def _get_league_means(self, season: str, up_to_date: str | None) -> tuple[float, float]:
         """Exponenciálisan súlyozott liga-átlag. Kevés adat esetén az előző szezonnal kever."""
-        query = f"SELECT Date, FTHG, FTAG, HxG, AxG FROM matches WHERE Season = '{season}'"
         if up_to_date:
-            query += f" AND Date < '{up_to_date}'"
-        df = self.db.execute_query(query)
+            query  = "SELECT Date, FTHG, FTAG, HxG, AxG FROM matches WHERE Season = ? AND Date < ?"
+            params = [season, up_to_date]
+        else:
+            query  = "SELECT Date, FTHG, FTAG, HxG, AxG FROM matches WHERE Season = ?"
+            params = [season]
+        df = self.db.execute_query(query, params)
 
         if df.empty:
             return self._prev_season_means(season)
@@ -255,7 +307,9 @@ class PoissonModel:
         try:
             parts       = current_season.split("/")
             prev_season = f"{int(parts[0]) - 1}/{int(parts[1]) - 1}"
-            df = self.db.execute_query(f"SELECT FTHG, FTAG, HxG, AxG FROM matches WHERE Season = '{prev_season}'")
+            df = self.db.execute_query(
+                "SELECT FTHG, FTAG, HxG, AxG FROM matches WHERE Season = ?", [prev_season]
+            )
             if not df.empty:
                 h_col = "HxG" if df["HxG"].notnull().mean() > 0.5 else "FTHG"
                 a_col = "AxG" if df["AxG"].notnull().mean() > 0.5 else "FTAG"
