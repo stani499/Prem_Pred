@@ -246,18 +246,20 @@ def _load_and_merge_fixtures(team_mapping_items: tuple, played_records: list) ->
     except Exception as e:
         return [], str(e)
 
-def get_fixtures() -> tuple[list, str]:
-    # Lekérjük az összes lejátszott meccset (FTHG, FTAG, FTR)
+@st.cache_data(ttl=300, show_spinner=False)
+def _get_played_records() -> list:
+    """Gyorsítótárazott DB-lekérdezés a lejátszott meccsekhez (5 perces TTL)."""
     try:
         df_played = db.execute_query("""
             SELECT HomeTeam, AwayTeam, CAST(Date AS TEXT) as Date, FTHG, FTAG, FTR 
             FROM matches WHERE FTR IS NOT NULL
         """)
-        played_records = df_played.to_dict('records') if not df_played.empty else []
+        return df_played.to_dict('records') if not df_played.empty else []
     except Exception:
-        played_records = []
-        
-    return _load_and_merge_fixtures(tuple(db.team_mapping.items()), played_records)
+        return []
+
+def get_fixtures() -> tuple[list, str]:
+    return _load_and_merge_fixtures(tuple(db.team_mapping.items()), _get_played_records())
 
 def _db_has_data() -> bool:
     try:
@@ -736,7 +738,8 @@ with tab1:
     render_competition_tab(prof)
 
 # ── Tab 2: Tippjáték (fordulónkénti master-detail) ──
-with tab2:
+@st.fragment
+def render_tab2():
     fixtures_all, _ = get_fixtures()
     upcoming_all = sorted(
         [f for f in fixtures_all if not f.get('is_result')],
@@ -744,6 +747,9 @@ with tab2:
     )
     if "t2_selected_id" not in st.session_state:
         st.session_state.t2_selected_id = None
+
+    # tipped_ids egyszer számolódik ki az egész Tab 2-re (lista + részletes nézet)
+    _tipped_ids = {h.get("fixture_id") for h in prof.get("history", [])}
 
     if st.session_state.t2_selected_id is None:
         st.markdown(
@@ -775,13 +781,12 @@ with tab2:
                 if sel_round != st.session_state.tip_round:
                     st.session_state.tip_round = sel_round
                     st.session_state.tip_round_auto = False
-                    st.rerun()
 
             round_fx = [f for f in fixtures_all if f['round'] == sel_round]
             with rc2:
                 render_round_info(sel_round, len(round_fx))
 
-            tipped_ids = {h.get("fixture_id") for h in prof.get("history", [])}
+            tipped_ids = _tipped_ids
 
             for i in range(0, len(round_fx), 2):
                 cols = st.columns(2, gap="medium")
@@ -822,7 +827,7 @@ with tab2:
                         )
                         def open_match(match_id):
                             st.session_state.t2_selected_id = match_id
-                            
+
                         st.button(btn_label, key=f"tip_open_{fid}", use_container_width=True, on_click=open_match, args=(fid,))
 
     else:
@@ -837,8 +842,7 @@ with tab2:
         st.button("⬅️ Vissza a mérkőzésekhez", type="primary", on_click=close_match)
 
         if fx:
-            is_tipped = fid in {h.get("fixture_id") for h in prof.get("history", [])}
-            
+            is_tipped = fid in _tipped_ids
 
             if not is_tipped:
                 res = _safe_predict(fx['home'], fx['away'], algorithm="Hibrid (Profi)", date=fx['date'])
@@ -882,6 +886,9 @@ with tab2:
                 prof=prof, save_profile_func=save_profile,
                 predictor=predictor, algo="Hibrid (Profi)",
             )
+
+with tab2:
+    render_tab2()
 
 # ── Tab 3: Csapat Elemző ──
 with tab3:

@@ -1,4 +1,4 @@
-"""ui_components.py – Újrafelhasználható UI elemek a Premier League predikciós apphoz."""
+"""ui_komponensek.py – Újrafelhasználható UI elemek a Premier League predikciós apphoz."""
 import os, base64, datetime
 import streamlit as st
 import plotly.express as px
@@ -28,6 +28,9 @@ TEAM_LOGO_FILES: dict[str, str] = {
     "Newcastle":        "newcastle.football-logos.cc.png",
     "Norwich":          "norwich-city.football-logos.cc.png",
     "Nott'm Forest":    "nottingham-forest.football-logos.cc.png",
+    "Nottingham Forest":"nottingham-forest.football-logos.cc.png",
+    "Nottingham":       "nottingham-forest.football-logos.cc.png",
+    "Nott'm":           "nottingham-forest.football-logos.cc.png",
     "Sheffield United": "sheffield-united.football-logos.cc.png",
     "Southampton":      "southampton.football-logos.cc.png",
     "Sunderland":       "sunderland.football-logos.cc.png",
@@ -73,6 +76,7 @@ def file_to_b64(path: str) -> str:
         with open(path, "rb") as f: return base64.b64encode(f.read()).decode()
     except Exception: return ""
 
+@st.cache_data(show_spinner=False)
 def logo_b64(team: str) -> str:
     fname = TEAM_LOGO_FILES.get(team, "")
     return file_to_b64(os.path.join(LOGO_FOLDER, fname)) if fname else ""
@@ -106,7 +110,16 @@ def inject_css(bg_path: str = "kepek/gyep.jpg") -> None:
     )
     css_b64 = file_to_b64("view/style.css")
     raw_css = base64.b64decode(css_b64).decode() if css_b64 else ""
-    
+
+    # Stadium háttér a tippelési formhoz – egyszer generálva itt, session state-be mentve
+    stadium_b64 = file_to_b64("kepek/stadium.jpg")
+    form_bg = (
+        f"linear-gradient(135deg,rgba(14,10,32,0.85),rgba(8,6,18,0.95)), url('data:image/jpg;base64,{stadium_b64}') center/cover"
+        if stadium_b64 else "linear-gradient(160deg,#16102e 0%,#0e0922 100%)"
+    )
+    import streamlit as _st
+    _st.session_state["_form_bg_css"] = form_bg
+
     # Hozzáadunk egy parancsot, ami eltünteti a láthatatlan felső sávot és engedi a kattintásokat
     hide_header_css = """
         [data-testid="stHeader"] {
@@ -121,7 +134,7 @@ def inject_css(bg_path: str = "kepek/gyep.jpg") -> None:
             padding-top: 2rem !important;
         }
     """
-    
+
     st.markdown(
         f'<style>{hide_header_css} .stApp {{{bg_style} color:#e8e4f0; font-family:"Inter",sans-serif;}}{raw_css}</style>',
         unsafe_allow_html=True)
@@ -606,10 +619,10 @@ def render_tipping_match_card(fx, res, comp_pick, is_tipped, form_key, on_submit
     # ── Tippelési form ──
     home_short = home[:14] + "…" if len(home) > 14 else home
     away_short = away[:14] + "…" if len(away) > 14 else away
-    stadium_b64 = file_to_b64("kepek/stadium.jpg")
-    form_bg = (
-        f"linear-gradient(135deg,rgba(14,10,32,0.85),rgba(8,6,18,0.95)), url('data:image/jpg;base64,{stadium_b64}') center/cover"
-        if stadium_b64 else "linear-gradient(160deg,#16102e 0%,#0e0922 100%)"
+    # inject_css() már előre kiszámolta és session state-be mentette
+    form_bg = st.session_state.get(
+        "_form_bg_css",
+        "linear-gradient(160deg,#16102e 0%,#0e0922 100%)"
     )
     st.markdown(f"""
     <style>
