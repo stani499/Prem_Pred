@@ -1,4 +1,4 @@
-markdown# ⚽ Premier League Predikciós Rendszer
+⚽ Premier League Predikciós Rendszer
 
 Egy fejlett, adatvezérelt webes alkalmazás a **Premier League** mérkőzéseinek előrejelzésére és elemzésére. A rendszer matematikai és gépi tanulási modellek hibrid ötvözetével számítja ki a hazai/döntetlen/vendég kimenetelek valószínűségét, a pontos végeredményeket, valamint a "mindkét csapat lő gólt" (BTTS) piacot.
 
