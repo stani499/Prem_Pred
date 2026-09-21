@@ -69,4 +69,4 @@ A szoftver egy többszintű hibrid predikciós motort használ a pontosság maxi
 
 ## 🔒 Admin Felület
 
-Az alkalmazás beépített háttér-automatizmussal rendelkezik (6 óránkénti auto-ada
+Az alkalmazás beépített háttér-automatizmussal rendelkezik (6 óránkénti auto-adatfrissítés), de a Sidebar alján található **🔐 Admin felületen** a `admin123` jelszó beírásával manuálisan is kényszeríthető a gyors adatfrissítés, a modellek teljes újratanítása, vagy a hibrid súlyok optimalizálása.
