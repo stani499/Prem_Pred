@@ -1,0 +1,16 @@
+
+duckdb==1.5.1
+
+pandas==3.0.2
+
+scikit-learn==1.8.0
+
+streamlit==1.56.0
+
+understatapi==0.7.1
+
+plotly==6.0.0
+
+lightgbm==4.7.0
+
+xgboost==3.4.1
