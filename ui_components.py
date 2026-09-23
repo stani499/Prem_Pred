@@ -1,8 +1,6 @@
 """ui_komponensek.py – Újrafelhasználható UI elemek a Premier League predikciós apphoz."""
-import os, base64, datetime
+import os, base64
 import streamlit as st
-import plotly.express as px
-import plotly.graph_objects as go
 
 LOGO_FOLDER = "kepek/csapatkepek/64x64"
 
@@ -23,18 +21,13 @@ TEAM_LOGO_FILES: dict[str, str] = {
     "Liverpool":        "liverpool.football-logos.cc.png",
     "Luton":            "luton-town.football-logos.cc.png",
     "Man City":         "manchester-city.football-logos.cc.png",
-    "Man Utd":          "manchester-united.football-logos.cc.png",
     "Man United":       "manchester-united.football-logos.cc.png",
     "Newcastle":        "newcastle.football-logos.cc.png",
     "Norwich":          "norwich-city.football-logos.cc.png",
     "Nott'm Forest":    "nottingham-forest.football-logos.cc.png",
-    "Nottingham Forest":"nottingham-forest.football-logos.cc.png",
-    "Nottingham":       "nottingham-forest.football-logos.cc.png",
-    "Nott'm":           "nottingham-forest.football-logos.cc.png",
     "Sheffield United": "sheffield-united.football-logos.cc.png",
     "Southampton":      "southampton.football-logos.cc.png",
     "Sunderland":       "sunderland.football-logos.cc.png",
-    "Spurs":            "tottenham.football-logos.cc.png",
     "Tottenham":        "tottenham.football-logos.cc.png",
     "Watford":          "watford.football-logos.cc.png",
     "West Brom":        "west-bromwich-albion.football-logos.cc.png",
@@ -46,10 +39,6 @@ TEAM_LOGO_FILES: dict[str, str] = {
     "Hull":             "hull-city.football-logos.cc.png",
 }
 
-HU_DAYS: dict[str, str] = {
-    "Monday":"Hétfő", "Tuesday":"Kedd", "Wednesday":"Szerda",
-    "Thursday":"Csütörtök", "Friday":"Péntek", "Saturday":"Szombat", "Sunday":"Vasárnap",
-}
 
 # ── Rang/szint tábla ──
 _RANK_TABLE: dict[int, tuple[str, str, str]] = {
@@ -226,36 +215,7 @@ def render_stat_cards(prof: dict) -> None:
             """, unsafe_allow_html=True)
 
 
-# ── Meccs kártyák ──
 
-def render_match_card(lp: dict) -> None:
-    """Nagy meccs kártya (algoritmus neve, dátum, logók, csapatnevek)."""
-    h_img = logo_img_tag(lp["home"], 64)
-    a_img = logo_img_tag(lp["away"], 64)
-    st.markdown(f"""
-        <div class="match-card">
-            <div style="text-align:center;font-size:11px;color:#7766aa;text-transform:uppercase;letter-spacing:2px;margin-bottom:20px;">
-                {lp['date']}
-            </div>
-            <div class="match-vs-row" style="gap:16px;">
-                <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;">
-                    <div style="width:76px;height:76px;display:flex;align-items:center;justify-content:center;
-                                background:rgba(255,255,255,0.04);border-radius:50%;border:1px solid rgba(108,63,197,0.2);padding:6px;">
-                        {h_img}
-                    </div>
-                    <span class="team-name-big">{lp['home']}</span>
-                </div>
-                <div class="vs-badge" style="flex:0;align-self:center;">VS</div>
-                <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;">
-                    <div style="width:76px;height:76px;display:flex;align-items:center;justify-content:center;
-                                background:rgba(255,255,255,0.04);border-radius:50%;border:1px solid rgba(108,63,197,0.2);padding:6px;">
-                        {a_img}
-                    </div>
-                    <span class="team-name-big">{lp['away']}</span>
-                </div>
-            </div>
-        </div>
-    """, unsafe_allow_html=True)
 
 def render_prediction_header(fid, date_str, time_str, tipped_badge_html,
                               h_logo_html, home_team, a_logo_html, away_team, btn_label):
@@ -299,46 +259,6 @@ def render_prediction_header(fid, date_str, time_str, tipped_badge_html,
     """, unsafe_allow_html=True)
 
 
-# ── Fixtures ──
-
-def render_fixture_row(fx: dict) -> None:
-    """Egy fixture sor (csapatok, eredmény/időpont, státusz badge)."""
-    home, away = fx["home"], fx["away"]
-    h_img = logo_img_tag(home, 32)
-    a_img = logo_img_tag(away, 32)
-    if fx["is_result"]:
-        score_html = f'<div class="fixture-score">{fx["home_goals"]} – {fx["away_goals"]}</div>'
-        badge      = '<span class="fixture-badge-played">✓ Lejátszott</span>'
-    else:
-        t          = fx.get("time") or "--:--"
-        score_html = f'<div class="fixture-score fixture-score-dash">{t}</div>'
-        badge      = '<span class="fixture-badge-upcoming">Közelgő</span>'
-    st.markdown(f"""
-        <div class="fixture-row">
-            <div class="fixture-team-block">{h_img}<span class="fixture-team-name">{home}</span></div>
-            {score_html}
-            <div class="fixture-team-block" style="justify-content:flex-end;">
-                <span class="fixture-team-name" style="text-align:right;">{away}</span>{a_img}
-            </div>
-            <div style="margin-left:16px;min-width:100px;text-align:right;">{badge}</div>
-        </div>
-    """, unsafe_allow_html=True)
-
-def render_fixtures_grouped(fixtures: list) -> None:
-    """Fixture listát napok szerint csoportosítva jelenít meg (magyar nap-nevekkel)."""
-    grouped: dict[str, list] = {}
-    for fx in fixtures: grouped.setdefault(fx["date"], []).append(fx)
-    for date_str in sorted(grouped):
-        day_fx = grouped[date_str]
-        try:
-            d      = datetime.datetime.strptime(date_str, "%Y-%m-%d")
-            hu_day = HU_DAYS.get(d.strftime("%A"), d.strftime("%A"))
-            rnd    = day_fx[0].get("round", "")
-            label  = f"{hu_day}, {d.strftime('%Y. %m. %d.')}" + (f" · {rnd}. forduló" if rnd else "")
-        except Exception:
-            label = date_str
-        st.markdown(f'<div class="fixture-day-label">📆 {label}</div>', unsafe_allow_html=True)
-        for fx in day_fx: render_fixture_row(fx)
 
 
 # ── Tabella ──
@@ -385,25 +305,6 @@ def render_standings_table(df) -> None:
     """, unsafe_allow_html=True)
 
 
-# ── Valószínűségi progress bar-ok ──
-
-def _prob_bar_html(home: str, away: str, hw: float, dw: float, aw: float) -> str:
-    """Háromrészű vízszintes valószínűségi bar HTML stringként."""
-    return f"""
-    <div style="margin:14px 0 6px;">
-        <div style="display:flex;border-radius:8px;overflow:hidden;height:32px;font-size:12px;font-weight:700;">
-            <div style="background:linear-gradient(135deg,#e84393,#c0306e);width:{hw}%;
-                        display:flex;align-items:center;justify-content:center;color:#fff;padding:0 6px;min-width:36px;">{hw:.0f}%</div>
-            <div style="background:linear-gradient(135deg,#555,#333);width:{dw}%;
-                        display:flex;align-items:center;justify-content:center;color:#ccc;padding:0 6px;min-width:32px;">{dw:.0f}%</div>
-            <div style="background:linear-gradient(135deg,#00b35a,#007a3e);width:{aw}%;
-                        display:flex;align-items:center;justify-content:center;color:#fff;padding:0 6px;min-width:36px;">{aw:.0f}%</div>
-        </div>
-        <div style="display:flex;justify-content:space-between;font-size:10px;color:#7766aa;margin-top:4px;letter-spacing:0.5px;">
-            <span>🏠 {home}</span><span>🤝 Döntetlen</span><span>✈️ {away}</span>
-        </div>
-    </div>
-    """
 
 
 # ── Modell kártyák ──
@@ -551,8 +452,8 @@ def render_tipping_match_card(fx, res, comp_pick, is_tipped, form_key, on_submit
     fid = fx.get("id", f"{fx['date']}_{home}_{away}")
 
     # ── Modell kártyák ──
-    if not is_tipped and res:
-        st.markdown('<div class="section-title">🧠 Prediktív Modellek (Súgó)</div>', unsafe_allow_html=True)
+    if  res:
+        st.markdown('<div class="section-title">🧠 Prediktív Modellek </div>', unsafe_allow_html=True)
         st.markdown(
             f"<div style='text-align:right;font-size:12px;color:#9988bb;margin-bottom:12px;'>"
             f"Jelenlegi egyenleged: <b style='color:#00b894;'>{prof.get('credits',0)} Kredit</b></div>",
@@ -566,8 +467,9 @@ def render_tipping_match_card(fx, res, comp_pick, is_tipped, form_key, on_submit
             if predictor:
                 try:
                     return predictor.get_prediction(home, away, algorithm=algo_name,
-                                                    prediction_date=fx["date"], mode="avg_goals")
-                except Exception: pass
+                                                    prediction_date=fx["date"])
+                except Exception as e: 
+                    print(f"Hiba a(z) {algo_name} kártyánál: {e}")
             return fallback or res
 
         def _extract(p):
@@ -696,16 +598,19 @@ def render_tipping_match_card(fx, res, comp_pick, is_tipped, form_key, on_submit
 # Kiszervezett UI segédfüggvények (app.py-ból áthelyezve)
 # ══════════════════════════════════════════════════════════════════════════════
 
-def render_tipped_badge(is_tipped: bool, small: bool = False) -> str:
-    """Tippelt / Tippelj! badge HTML. small=True → kisebb, szögletes (Tab 4 stílus)."""
+def render_tipped_badge(is_tipped: bool, small: bool = False, is_past: bool = False) -> str:
+    """Tippelt / Tippelj! / Lekésve badge HTML. small=True → kisebb, szögletes (Tab 4 stílus)."""
     if small:
         cls_yes = "badge-tipped-sm"
         cls_no  = "badge-tip-prompt-sm"
     else:
         cls_yes = "badge-tipped"
         cls_no  = "badge-tip-prompt"
+        
     if is_tipped:
         return f'<span class="{cls_yes}">✅ Tippelve</span>'
+    if is_past:
+        return f'<span class="{cls_yes}" style="background:rgba(255,255,255,0.08);color:#9988bb;border-color:rgba(255,255,255,0.15);">🔒 Lekésve</span>'
     return f'<span class="{cls_no}">🎯 Tippelj!</span>'
 
 
@@ -742,7 +647,7 @@ def render_credit_box(credits: int) -> None:
         f'<div class="credit-box-rules">'
         f'Helyes kimenetel: <b style="color:#c8b8ff;">+3</b> &nbsp;·&nbsp; '
         f'BTTS bónusz: <b style="color:#c8b8ff;">+1</b> &nbsp;·&nbsp; '
-        f'Pontos végeredmény: <b style="color:#c8b8ff;">+5 (kimenetel+2)</b>'
+        f'Pontos végeredmény: <b style="color:#c8b8ff;">+5</b>'
         f'</div></div>',
         unsafe_allow_html=True)
 
@@ -759,20 +664,17 @@ def render_form_pills(results: list[str]) -> str:
     return f'<div style="display:flex;flex-wrap:wrap;gap:2px;margin-top:6px;">{pills}</div>'
 
 
-def render_form_box(team: str, form_results: list[str], xg_for: float, xg_ag: float) -> None:
-    """Forma doboz: utolsó meccsek forma-pilulái + xG statisztika (Tab 3)."""
+def render_form_box(team: str, form_results: list[str]) -> None:
+    """Forma doboz: utolsó meccsek forma-pilulái (Tab 3)."""
     pills_html = render_form_pills(form_results) if form_results else "<span style='color:#554488;'>Nincs adat</span>"
     st.markdown(
         f'<div class="form-box">'
         f'<div class="form-box-label">'
-        f'Utolsó {len(form_results)} meccs formája &nbsp;·&nbsp;'
-        f' xG/meccs: <b style="color:#9b59f5;">{xg_for}</b> &nbsp;·&nbsp;'
-        f' xGA/meccs: <b style="color:#e74c3c;">{xg_ag}</b>'
+        f'Utolsó {len(form_results)} meccs formája'
         f'</div>'
         f'{pills_html}'
         f'</div>',
         unsafe_allow_html=True)
-
 
 def render_h2h_row(date: str, home_team: str, away_team: str,
                    home_goals: int, away_goals: int, result_color: str, result_label: str) -> None:
@@ -802,15 +704,18 @@ def render_history_entry(h: dict, na_safe_fn) -> None:
     Egyetlen tippelői napló kártya renderelése (Tab 6).
     na_safe_fn: az app.py _na_safe() függvénye (importált helper).
     """
-    status   = na_safe_fn(h.get("status"),      "⏳ Függőben")
-    xp       = na_safe_fn(h.get("xp"),          "")
-    match    = na_safe_fn(h.get("match"),        "")
-    date     = na_safe_fn(h.get("date"),         "")
-    user_t   = na_safe_fn(h.get("user_tip"),     "")
-    comp_t   = na_safe_fn(h.get("computer_tip"), "")
-    score    = na_safe_fn(h.get("score_tip"),    "") or "—"
-    btts     = na_safe_fn(h.get("btts_tip"),     "") or "—"
-    real     = na_safe_fn(h.get("real_result"),  "Még nincs lejátszva")
+    status     = na_safe_fn(h.get("status"),      "⏳ Függőben")
+    xp         = na_safe_fn(h.get("xp"),          "")
+    match      = na_safe_fn(h.get("match"),        "")
+    date       = na_safe_fn(h.get("date"),         "")
+    user_t     = na_safe_fn(h.get("user_tip"),     "")
+    comp_t     = na_safe_fn(h.get("computer_tip"), "")
+    score      = na_safe_fn(h.get("score_tip"),    "") or "—"
+    btts       = na_safe_fn(h.get("btts_tip"),     "") or "—"
+    real       = na_safe_fn(h.get("real_result"),  "Még nincs lejátszva")
+    # ÚJ: Valós végeredmény lekérése
+    real_score = na_safe_fn(h.get("real_score"),   "")
+    
     try:    cr_earned = int(h.get("credits_earned") or 0)
     except (TypeError, ValueError): cr_earned = 0
 
@@ -850,6 +755,11 @@ def render_history_entry(h: dict, na_safe_fn) -> None:
     status_span = (f'<span class="history-badge" style="background:{sbg};border:1px solid {sbc};color:{ac};">'
                    f'{sl}</span>')
 
+    # ÚJ: A tippelt és a valós pontszámok összeállítása
+    score_html = f'<span style="color:#c8b8ff;font-weight:700;">{score}</span>'
+    if real_score:
+        score_html += f' <span style="color:#7766aa;margin:0 4px;">|</span> <span style="color:{rc};font-weight:700;">{real_score}</span>'
+
     st.markdown(
         f'<div class="history-entry" style="background:linear-gradient(160deg,{bg},{bg});'
         f'border:1px solid {bc};border-left-color:{ac};">'
@@ -862,11 +772,12 @@ def render_history_entry(h: dict, na_safe_fn) -> None:
         f'<div style="display:flex;flex-wrap:wrap;gap:20px;font-size:13px;">'
         f'<div><div style="font-size:10px;color:#554488;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;">Tipped</div>{user_chip}</div>'
         f'<div><div style="font-size:10px;color:#554488;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;">Gép tippje</div>{comp_chip}</div>'
-        f'<div><div style="font-size:10px;color:#554488;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;">Eredmény tipp</div>'
-        f'<span style="color:#c8b8ff;font-weight:700;">{score}</span></div>'
+        # A fejléc frissítése Eredmény (Tipp | Valós) feliratra
+        f'<div><div style="font-size:10px;color:#554488;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;">Eredmény (Tipp | Valós)</div>'
+        f'{score_html}</div>'
         f'<div><div style="font-size:10px;color:#554488;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;">BTTS</div>'
         f'<span style="color:#c8b8ff;font-weight:700;">{btts}</span></div>'
-        f'<div><div style="font-size:10px;color:#554488;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;">Valós eredmény</div>'
+        f'<div><div style="font-size:10px;color:#554488;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;">Valós kimenetel</div>'
         f'<span style="color:{rc};font-weight:700;">{real}</span></div>'
         f'</div></div>',
         unsafe_allow_html=True)

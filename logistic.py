@@ -28,7 +28,7 @@ from sklearn.preprocessing import StandardScaler
 from models.poisson  import PoissonModel, is_promoted_team
 from models.elo      import EloManager
 from models.xgboost  import RollingStatsCache   # megosztott cache – nem duplikálunk logikát
-from database        import SEASON_START_MONTH
+from database import SEASON_START_MONTH, get_current_season
 
 ROLLING_WINDOW = 10
 BASE_DIR       = os.path.dirname(os.path.abspath(__file__))
@@ -182,13 +182,7 @@ class LogisticModel:
             "away_win_prob": round(probs[2] * 100, 2),
         }
 
-    @staticmethod
-    def _current_season() -> str:
-        """Az aktuális PL szezon sztring, SEASON_START_MONTH alapján (pl. '2026/2027')."""
-        from datetime import datetime as _dt
-        now = _dt.now()
-        y = now.year
-        return f"{y}/{y+1}" if now.month >= SEASON_START_MONTH else f"{y-1}/{y}"
+   
 
     def _draw_tendency(self, home_team: str, away_team: str, date: str, n: int = 10) -> float:
         """
@@ -235,7 +229,7 @@ class LogisticModel:
         Tanításnál mindig a meccs szezonját kell átadni.
         """
         if season is None:
-            season = self._current_season()
+            season = get_current_season()
         try:
             att_def_diff_h = h_stats["xg_gen"]         - a_stats["xg_con"]
             att_def_diff_a = a_stats["xg_gen"]         - h_stats["xg_con"]

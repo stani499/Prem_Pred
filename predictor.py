@@ -31,7 +31,7 @@ from models.poisson  import PoissonModel
 from models.logistic import LogisticModel
 from models.elo      import EloManager, PROMOTED_RATING
 from models.xgboost  import XGBoostModel
-from database        import SEASON_START_MONTH
+from database import get_current_season
 
 BASE_DIR             = os.path.dirname(os.path.abspath(__file__))
 HYBRID_WEIGHTS_PATH  = os.path.join(BASE_DIR, "models", "saved", "hybrid_weights.pkl")
@@ -40,8 +40,7 @@ DEFAULT_HYBRID_W     = (0.30, 0.55, 0.15)   # (w_xgb, w_log, w_poi) – fallback
 
 def _poisson_pmf(k: int, lam: float) -> float:
     """P(X = k) ahol X ~ Poisson(lam). Ha lam ≤ 0, 0.01-re korrigál."""
-    if lam is None or lam <= 0:
-        lam = 0.01
+    lam = max(lam or 0.01, 0.01)
     return (lam ** k) * math.exp(-lam) / math.factorial(k)
 
 
@@ -94,33 +93,6 @@ def _empirical_stats(db, home_team: str, away_team: str, date: str, n: int = 10)
     return scored_rate(h_rows) * scored_rate(a_rows)
 
 
-def _empirical_score_rates(db, home_team: str, away_team: str, date: str, n: int = 10) -> dict:
-    """
-    H2H alapú végeredmény-előfordulási arányok (csak ha ≥3 meccs áll rendelkezésre).
-    Az eredményeket mindig a jelenlegi hazai csapat szemszögéből normalizálja (CASE WHEN).
-    Ha nincs elég H2H adat, üres dict → a mátrix-simítás automatikusan kimarad.
-    """
-    # safe_h / safe_a csak a CASE WHEN label-hez kell (nem SQL-szűréshez),
-    # de az összes szűrési feltétel paraméteres helyőrzővel megy – injection-mentes.
-    safe_h = home_team.replace("'", "''")
-    safe_a = away_team.replace("'", "''")
-    df = db.execute_query(f"""
-        SELECT
-            CASE WHEN HomeTeam = '{safe_h}' THEN FTHG ELSE FTAG END AS h_goals,
-            CASE WHEN HomeTeam = '{safe_h}' THEN FTAG ELSE FTHG END AS a_goals
-        FROM matches
-        WHERE ((HomeTeam = ? AND AwayTeam = ?) OR (HomeTeam = ? AND AwayTeam = ?))
-          AND Date < ?
-        ORDER BY Date DESC LIMIT ?
-    """, [home_team, away_team, away_team, home_team, date, n])
-    if df is None or len(df) < 3:
-        return {}
-    rates = {}
-    for _, row in df.iterrows():
-        key = f"{int(row['h_goals'])}-{int(row['a_goals'])}"
-        rates[key] = rates.get(key, 0) + 1
-    total = sum(rates.values())
-    return {k: v / total for k, v in rates.items()}
 
 
 def build_extended_markets(
@@ -163,16 +135,12 @@ def build_extended_markets(
         matrix = [[v / total for v in row] for row in matrix]
 
     poisson_btts = sum(matrix[h][a] for h in range(1, max_goals + 1) for a in range(1, max_goals + 1))
-    emp_btts, emp_scores = None, {}
+    emp_btts = None
     if db and home_team and away_team and date:
         try:
             emp_btts = _empirical_stats(db, home_team, away_team, date)
         except Exception as e:
             logging.warning("Empirikus BTTS hiba: %s", e)
-        try:
-            emp_scores = _empirical_score_rates(db, home_team, away_team, date)
-        except Exception as e:
-            logging.warning("Empirikus végeredmény-ráta hiba: %s", e)
 
     # Javított zárójelezés: a blend csak akkor aktív, ha emp_btts nem None
     blended_btts = (0.70 * poisson_btts + 0.30 * emp_btts) if emp_btts is not None else poisson_btts
@@ -209,7 +177,7 @@ class RookieTeamHandler:
         hogy az aktuális szezonban kieső csapatokat ne vegye figyelembe.
         """
         if current_season is None:
-            current_season = _current_season()
+            current_season = get_current_season()
         cache_key = f"relegated_{current_season}"
         if cache_key in self._promoted_cache:
             return self._promoted_cache[cache_key]
@@ -251,7 +219,7 @@ class RookieTeamHandler:
     def get_promoted_baseline(self, current_season: str = None) -> tuple[float, float]:
         """Az elmúlt 3 szezon feljutóinak átlagos gól/meccs és kapott gól/meccs mutatója."""
         if current_season is None:
-            current_season = _current_season()
+            current_season = get_current_season()
         if current_season in self._promoted_cache:
             return self._promoted_cache[current_season]
 
@@ -304,8 +272,8 @@ class RookieTeamHandler:
     def is_rookie(self, team: str, current_season: str = None) -> bool:
         """Igaz, ha a csapat nem szerepelt a PL-ben az előző szezonban."""
         if current_season is None:
-            current_season = _current_season()
-        safe = str(team).replace("'", "''")
+            current_season = get_current_season()
+
         try:
             parts       = current_season.split("/")
             prev_season = f"{int(parts[0]) - 1}/{int(parts[1]) - 1}"
@@ -321,13 +289,6 @@ class RookieTeamHandler:
             return (int(df.iloc[0]["cnt"]) if not df.empty else 0) == 0
         except Exception:
             return False
-
-
-def _current_season() -> str:
-    """Aktuális szezon 'ÉÉÉÉ/ÉÉÉÉ' formátumban.
-    Határ: SEASON_START_MONTH (augusztus) – konzisztens database.py-jal."""
-    now = datetime.datetime.now()
-    return f"{now.year}/{now.year + 1}" if now.month >= SEASON_START_MONTH else f"{now.year - 1}/{now.year}"
 
 
 class PredictionEngine:
@@ -352,19 +313,14 @@ class PredictionEngine:
       az XGB és Logisztikus modellekben – a modell maga tanulja meg a összefüggést.
     """
 
-    @property
-    def CURRENT_SEASON(self) -> str:
-        # Property (nem osztályváltozó): szezoncserén átívelő futásnál
-        # a befagyasztott változó a régi szezont használná.
-        return _current_season()
+   
 
-    HOME_ADVANTAGE      = 1.05
     ROOKIE_ELO          = PROMOTED_RATING
-    LEAGUE_AVG_SCORED   = 1.40
-    LEAGUE_AVG_CONCEDED = 1.40
+    HOME_ADVANTAGE      = 1.05  
 
     def __init__(self, db):
         self.db      = db
+        self.CURRENT_SEASON = get_current_season()
         self.poisson  = PoissonModel(db)
         self.logistic = LogisticModel(db)
         self.xgb      = XGBoostModel(db)
@@ -569,8 +525,7 @@ class PredictionEngine:
 
     def get_prediction(
         self, home_team: str, away_team: str,
-        algorithm: str = "Poisson (Matematikai)", mode: str = "avg_goals", prediction_date: str = None,
-    ) -> dict | None:
+        algorithm: str = "Poisson (Matematikai)", prediction_date: str = None,) -> dict | None:
         """
         Előrejelzés készítése egy meccsre. Jövőbeli dátumnál a mai statisztikákat használja.
         Visszatér: dict a valószínűségekkel és fogadási piacokkal, vagy None.
@@ -724,7 +679,6 @@ class PredictionEngine:
         return self.poisson.calculate_with_prior(home_team, away_team, lambda_home, scored)
 
     def _format_ml_result(self, raw: dict, poisson_res: dict = None) -> dict | None:
-        """ML-modell nyers kimenetét egységes formátumba hozza; a lambdákat mindig Poissonból veszi."""
         if not raw:
             return None
         home_exp = (poisson_res or {}).get("home_exp", raw.get("home_exp", 1.2))

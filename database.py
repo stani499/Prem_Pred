@@ -2,105 +2,88 @@
 Felelős minden DuckDB-kommunikációért: táblák, CSV-betöltés, xG-szinkron,
 bajnoki tabella, H2H lekérdezések, thread-biztos hozzáférés (RLock).
 """
-import os, threading
+import os
+import re
+import time
+import json
+import threading
+import datetime
+import urllib.request
+import urllib.error
+
 import duckdb
 import pandas as pd
+import streamlit as st
 from understatapi import UnderstatClient
 
-# Egységes szezonhatár-konstans. A PL szezon augusztusban kezdődik.
-# Minden szezonszámítás (database.py, predictor.py, logistic.py, xgboost.py)
-# ezt importálja, hogy ne legyen eltérés júl. vs aug. között.
 SEASON_START_MONTH = 8
 
 
-# ── football-data.org csapatnév → DB csapatnév mapping ─────────────────────
-# Az API "shortName" mezőjét adja vissza, ezeket mappeljük a DB névrendszerre.
-_FDO_TEAM_MAP: dict[str, str] = {
-    "Bournemouth":          "Bournemouth",
-    "Arsenal FC":           "Arsenal",
-    "Aston Villa FC":       "Aston Villa",
-    "Brentford FC":         "Brentford",
-    "Brighton & Hove Albion FC": "Brighton",
-    "Burnley FC":           "Burnley",
-    "Chelsea FC":           "Chelsea",
-    "Coventry City FC":     "Coventry",
-    "Crystal Palace FC":    "Crystal Palace",
-    "Everton FC":           "Everton",
-    "Fulham FC":            "Fulham",
-    "Hull City":            "Hull",
-    "Ipswich Town FC":      "Ipswich",
-    "Leeds United FC":      "Leeds",
-    "Leicester City FC":    "Leicester",
-    "Liverpool FC":         "Liverpool",
-    "Luton Town FC":        "Luton",
-    "Manchester City FC":   "Man City",
-    "Manchester United FC": "Man United",
-    "Newcastle United FC":  "Newcastle",
-    "Nottingham Forest FC": "Nott'm Forest",
-    "Norwich City FC":      "Norwich",
-    "Sheffield United FC":  "Sheffield United",
-    "Southampton FC":       "Southampton",
-    "Sunderland AFC":       "Sunderland",
-    "Tottenham Hotspur FC": "Tottenham",
-    "Watford FC":           "Watford",
-    "West Ham United FC":   "West Ham",
-    "Wolves":               "Wolves",
-    # rövidebb nevek amiket az API adhat
-    "Arsenal":              "Arsenal",
-    "Aston Villa":          "Aston Villa",
-    "Brentford":            "Brentford",
-    "Brighton":             "Brighton",
-    "Burnley":              "Burnley",
-    "Chelsea":              "Chelsea",
-    "Coventry":             "Coventry",
-    "Crystal Palace":       "Crystal Palace",
-    "Everton":              "Everton",
-    "Fulham":               "Fulham",
-    "Ipswich":              "Ipswich",
-    "Leeds":                "Leeds",
-    "Leicester":            "Leicester",
-    "Liverpool":            "Liverpool",
-    "Luton":                "Luton",
-    "Man City":             "Man City",
-    "Man United":           "Man United",
-    "Man Utd":              "Man United",
-    "Newcastle":            "Newcastle",
-    "Nott'm Forest":        "Nott'm Forest",
-    "Nottingham Forest":    "Nott'm Forest",
-    "Norwich":              "Norwich",
-    "Sheffield Utd":        "Sheffield United",
-    "Southampton":          "Southampton",
-    "Sunderland":           "Sunderland",
-    "Tottenham":            "Tottenham",
-    "Spurs":                "Tottenham",
-    "Watford":              "Watford",
-    "West Ham":             "West Ham",
-    "Wolverhampton Wanderers": "Wolves",
+TEAM_NAME_MAPPING = {
+    # Manchester United
+    "Man Utd": "Man United", "Manchester United": "Man United", "Manchester Utd": "Man United", "Manchester United FC": "Man United",
+    # Manchester City
+    "Manchester City": "Man City", "Manchester City FC": "Man City",
+    # Tottenham
+    "Spurs": "Tottenham", "Tottenham Hotspur": "Tottenham", "Tottenham Hotspur FC": "Tottenham",
+    # Nottingham Forest
+    "Nottingham Forest": "Nott'm Forest", "Nottingham": "Nott'm Forest", "Nottingham Forest FC": "Nott'm Forest",
+    # Wolves
+    "Wolverhampton Wanderers": "Wolves", "Wolverhampton": "Wolves",
+    # Newcastle
+    "Newcastle United": "Newcastle", "Newcastle United FC": "Newcastle",
+    # Sheffield & Brighton
+    "Sheffield Utd": "Sheffield United", "Sheffield United FC": "Sheffield United",
+    "Brighton Hove": "Brighton", "Brighton & Hove Albion FC": "Brighton",
+    # Coventry & Sunderland
+    "Coventry City": "Coventry", "Coventry City FC": "Coventry",
+    "Sunderland AFC": "Sunderland", "Sunderland A.F.C.": "Sunderland",
+    # Általános 'FC', 'City', 'Town', 'United', 'Athletic' végződések eltávolítása
+    "Arsenal FC": "Arsenal",
+    "Aston Villa FC": "Aston Villa",
+    "Brentford FC": "Brentford",
+    "Burnley FC": "Burnley",
+    "Chelsea FC": "Chelsea",
+    "Crystal Palace FC": "Crystal Palace",
+    "Everton FC": "Everton",
+    "Fulham FC": "Fulham",
+    "Ipswich Town": "Ipswich", "Ipswich Town FC": "Ipswich",
+    "Leeds United": "Leeds", "Leeds United FC": "Leeds",
+    "Leicester City": "Leicester", "Leicester City FC": "Leicester",
+    "Liverpool FC": "Liverpool",
+    "Luton Town": "Luton", "Luton Town FC": "Luton",
+    "Norwich City": "Norwich", "Norwich City FC": "Norwich",
+    "Southampton FC": "Southampton",
+    "Watford FC": "Watford",
+    "West Ham United": "West Ham", "West Ham United FC": "West Ham",
+    "Birmingham City": "Birmingham",
+    "Hull City": "Hull",
+    "Stoke City": "Stoke",
+    "Swansea City": "Swansea",
+    "Wigan Athletic": "Wigan",
+    "Queens Park Rangers": "QPR",
+    "Cardiff City": "Cardiff",
+    "West Bromwich Albion": "West Brom",
 }
 
+def get_current_season() -> str:
+    """Visszaadja az aktuális PL szezont (pl. '2026/2027') a mai dátum alapján."""
+    y = datetime.date.today().year
+    m = datetime.date.today().month
+    return f"{y}/{y+1}" if m >= SEASON_START_MONTH else f"{y-1}/{y}"
 
 def _fetch_football_data_org(season: str, timeout: int = 15) -> "pd.DataFrame | None":
     """
     Letölti a football-data.org API-ról az adott szezon összes lejátszott
     PL meccsét és visszaad egy matches-kompatibilis DataFrame-et.
 
-    API kulcs beállítása (sorrendben):
-      1. FOOTBALL_DATA_API_KEY környezeti változó
-      2. .streamlit/secrets.toml → [general] football_data_api_key
-      3. Ha egyik sem elérhető, None-t ad vissza (naplózással)
-
-    Regisztráció (ingyenes): https://www.football-data.org/client/register
     """
-    import json as _json
-    import urllib.request as _req
-    import urllib.error as _uerr
 
     # ── API kulcs betöltése ──────────────────────────────────────────────────
     api_key = os.environ.get("FOOTBALL_DATA_API_KEY", "")
     if not api_key:
         try:
-            import streamlit as _st
-            api_key = _st.secrets.get("general", {}).get("football_data_api_key", "")
+            api_key = st.secrets.get("general", {}).get("football_data_api_key", "")
         except Exception:
             pass
     if not api_key:
@@ -113,11 +96,11 @@ def _fetch_football_data_org(season: str, timeout: int = 15) -> "pd.DataFrame | 
     year = int(season.split("/")[0])
     url  = f"https://api.football-data.org/v4/competitions/PL/matches?season={year}&status=FINISHED"
 
-    req = _req.Request(url, headers={"X-Auth-Token": api_key})
+    req = urllib.request.Request(url, headers={"X-Auth-Token": api_key})
     try:
-        with _req.urlopen(req, timeout=timeout) as resp:
-            data = _json.loads(resp.read().decode())
-    except _uerr.HTTPError as e:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode())
+    except urllib.error.HTTPError as e:
         if e.code == 403:
             print("❌ football-data.org: érvénytelen API kulcs (HTTP 403).")
         elif e.code == 429:
@@ -145,8 +128,8 @@ def _fetch_football_data_org(season: str, timeout: int = 15) -> "pd.DataFrame | 
         # Az API adhat "name" vagy "shortName" mezőt – mindkettőt próbáljuk
         raw_home = m.get("homeTeam", {}).get("shortName") or m.get("homeTeam", {}).get("name", "")
         raw_away = m.get("awayTeam", {}).get("shortName") or m.get("awayTeam", {}).get("name", "")
-        home = _FDO_TEAM_MAP.get(raw_home, raw_home)
-        away = _FDO_TEAM_MAP.get(raw_away, raw_away)
+        home = TEAM_NAME_MAPPING.get(raw_home, raw_home)
+        away = TEAM_NAME_MAPPING.get(raw_away, raw_away)
 
         rows.append({
             "Season":   season,
@@ -175,32 +158,7 @@ class DataLayer:
         self.lock = threading.RLock()
         self.con  = duckdb.connect("data/premier_league.db", config={"worker_threads": 1, "access_mode": "READ_WRITE"})
 
-        self.team_mapping = {
-            # Manchester United
-            "Man Utd": "Man United", "Manchester United": "Man United", "Manchester Utd": "Man United",
-            # Tottenham
-            "Spurs": "Tottenham", "Tottenham Hotspur": "Tottenham",
-            # Manchester City
-            "Manchester City": "Man City", 
-            # Nottingham Forest
-            "Nottingham Forest": "Nott'm Forest", "Nottingham": "Nott'm Forest",
-            # Wolves
-            "Wolverhampton Wanderers": "Wolves", "Wolverhampton": "Wolves",
-            # Coventry & Sunderland
-            "Coventry City": "Coventry", "Coventry City FC": "Coventry", "Coventry": "Coventry",
-            "Sunderland AFC": "Sunderland", "Sunderland A.F.C.": "Sunderland",
-            # Egyéb gyakori eltérések
-            "Newcastle United": "Newcastle", "West Bromwich Albion": "West Brom",
-            "Birmingham City": "Birmingham", "Hull City": "Hull", "Stoke City": "Stoke", 
-            "Swansea City": "Swansea", "Wigan Athletic": "Wigan", "Sheffield Utd": "Sheffield United", 
-            "Leicester City": "Leicester", "Leeds United": "Leeds", "Norwich City": "Norwich",
-            "Luton Town": "Luton", "Queens Park Rangers": "QPR", "Cardiff City": "Cardiff",
-            "Aston Villa FC": "Aston Villa", "Brentford FC": "Brentford", "Chelsea FC": "Chelsea",
-            "Everton FC": "Everton", "Fulham FC": "Fulham", "Liverpool FC": "Liverpool",
-            "West Ham United": "West Ham", "West Ham United FC": "West Ham", "Brighton Hove" :  "Brighton",
-            "Ipswich Town" : "Ipswich", "Nott'm Forest":"Nottingham","Brighton Hove": "Brighton",
-            
-        }
+        self.team_mapping = TEAM_NAME_MAPPING
         self.create_tables()
 
     def execute_query(self, query: str, params: list = None) -> pd.DataFrame:
@@ -224,17 +182,34 @@ class DataLayer:
         """Létrehozza az összes szükséges táblát, ha még nem léteznek."""
         self.con.execute("""
             CREATE TABLE IF NOT EXISTS matches (
-                Season TEXT, Date DATE, HomeTeam TEXT, AwayTeam TEXT,
-                FTHG INTEGER, FTAG INTEGER, FTR TEXT,
-                HS INTEGER, AS_ INTEGER, HST INTEGER, AST INTEGER,
-                HxG REAL, AxG REAL
+                Season TEXT, 
+                Date DATE, 
+                HomeTeam TEXT, 
+                AwayTeam TEXT,
+                FTHG INTEGER, 
+                FTAG INTEGER, 
+                FTR TEXT,
+                HS INTEGER, 
+                AS_ INTEGER, 
+                HST INTEGER, 
+                AST INTEGER,
+                HxG REAL, 
+                AxG REAL
             )
         """)
         self.con.execute("""
             CREATE TABLE IF NOT EXISTS league_standings (
-                season TEXT, team_name TEXT, played INTEGER, points INTEGER,
-                won INTEGER, draw INTEGER, lost INTEGER, gf INTEGER, ga INTEGER,
-                avg_goals REAL, avg_5 REAL, avg_10 REAL,
+                season TEXT,
+                team_name TEXT, 
+                played INTEGER, points INTEGER,
+                won INTEGER,
+                draw INTEGER, 
+                lost INTEGER, 
+                gf INTEGER, 
+                ga INTEGER,
+                avg_goals REAL, 
+                avg_5 REAL, 
+                avg_10 REAL,
                 PRIMARY KEY (season, team_name)
             )
         """)
@@ -247,31 +222,34 @@ class DataLayer:
             pass
         self.con.execute("""
             CREATE TABLE IF NOT EXISTS user_profile (
-                username TEXT PRIMARY KEY, xp INTEGER DEFAULT 0, user_level INTEGER DEFAULT 1,
-                correct_tips INTEGER DEFAULT 0, total_tips INTEGER DEFAULT 0,
-                max_streak INTEGER DEFAULT 0, current_streak INTEGER DEFAULT 0,
-                beat_computer INTEGER DEFAULT 0, credits INTEGER DEFAULT 0,
+                username TEXT PRIMARY KEY, 
+                user_xp INTEGER DEFAULT 0, 
+                user_level INTEGER DEFAULT 1,
+                correct_tips INTEGER DEFAULT 0, 
+                total_tips INTEGER DEFAULT 0,
+                max_streak INTEGER DEFAULT 0, 
+                current_streak INTEGER DEFAULT 0,
+                beat_computer INTEGER DEFAULT 0, 
+                credits INTEGER DEFAULT 0,
                 history_json TEXT DEFAULT '[]'
             )
         """)
-        self.con.execute("""
-            CREATE TABLE IF NOT EXISTS all_fixtures (
-                Date DATE, Team TEXT, Opponent TEXT, Competition TEXT
-            )
-        """)
+
 
     def update_data(self, force: bool = False):
-        """Betölti az összes szezon adatát CSV-kből és a football-data.org élő feedből, majd szinkronizálja az xG-t.
-
-        Throttle: 10 percen belüli ismételt hívást kihagyja (Streamlit multi-session / model train véd).
-        force=True esetén mindig lefut (pl. admin gomb).
-        """
-        import time as _time
-        _now = _time.time()
+        """Betölti az összes szezon adatát..."""
+        _now = time.time()
         _last = getattr(self, "_last_update_ts", 0)
         if not force and (_now - _last) < 600:  # 10 perc throttle
             print(f"[update_data] Kihagyva – utolsó frissítés {int(_now - _last)}s-sel ezelőtt volt.")
-            return
+            return False  # <--- Üres return helyett False
+
+        with self.lock:
+            try:
+                count_before = self.con.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
+            except Exception:
+                count_before = 0
+        
         self._last_update_ts = _now  # csak sikeres belépés után állítjuk be
         cols = ["Season", "Date", "HomeTeam", "AwayTeam", "FTHG", "FTAG", "FTR", "HS", "AS", "HST", "AST"]
         local_files = {
@@ -301,16 +279,7 @@ class DataLayer:
             else:
                 print(f"⚠️ CSV nem található, kihagyva: {path}")
 
-        # ── Élő feed – Dinamikus szezon meghatározás a mai dátum alapján ────────
-        import datetime
-        _cy = datetime.date.today().year
-        _cm = datetime.date.today().month
-        
-        # Ha augusztus (SEASON_START_MONTH) vagy azután vagyunk, akkor már az új szezon indult
-        if _cm >= SEASON_START_MONTH:
-            _live_season = f"{_cy}/{_cy+1}"
-        else:
-            _live_season = f"{_cy-1}/{_cy}"
+        _live_season = get_current_season()
             
         _live_parts = _live_season.split("/")
         
@@ -392,13 +361,27 @@ class DataLayer:
                 except Exception as e:
                     self.con.execute("ROLLBACK")
                     print(f"❌ matches írása sikertelen: {e}")
-                    return
+                    return False
             self.update_all_xg()
+
+            with self.lock:
+                try:
+                    count_after = self.con.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
+                except Exception:
+                    count_after = 0
+                
+        # Ha több meccs lett, mint amennyi volt, True értékkel térünk vissza
+        return count_after > count_before
 
     def update_all_xg(self):
         """Understat API-ról letölti az xG értékeket 2014-től és visszaírja a matches táblába."""
         understat   = UnderstatClient()
-        seasons     = ["2014","2015","2016","2017","2018","2019","2020","2021","2022","2023","2024","2025"]
+        current_year = datetime.date.today().year
+        
+        if datetime.date.today().month < SEASON_START_MONTH:
+            current_year -= 1
+            
+        seasons = [str(y) for y in range(2014, current_year + 1)]
         all_xg_data = []
         for year in seasons:
             try:
@@ -479,11 +462,8 @@ class DataLayer:
         """Újraszámolja és menti a bajnoki tabellát a megadott szezonra (opcionálisan adott dátumig)."""
         # Ha nincs megadva szezon, az aktuális naptári év alapján határozzuk meg
         if season is None:
-            import datetime as _dt
-            _y = _dt.date.today().year
-            _m = _dt.date.today().month
-            # A PL szezon SEASON_START_MONTH (augusztus) hónapban kezdődik
-            _candidate = f"{_y}/{_y+1}" if _m >= SEASON_START_MONTH else f"{_y-1}/{_y}"
+            
+            _candidate = get_current_season()
             # Ellenőrizzük, hogy van-e adat a kandidált szezonhoz; ha nincs, lépünk egyet vissza
             try:
                 _check = self.con.execute(
@@ -498,10 +478,9 @@ class DataLayer:
             except Exception:
                 pass
             season = _candidate
-        import re as _re
-        if not _re.fullmatch(r"\d{4}/\d{4}", season):
+        if not re.fullmatch(r"\d{4}/\d{4}", season):
             raise ValueError(f"Érvénytelen szezon formátum: {season!r}")
-        if up_to_date and not _re.fullmatch(r"\d{4}-\d{2}-\d{2}", up_to_date):
+        if up_to_date and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", up_to_date):
             raise ValueError(f"Érvénytelen dátum formátum: {up_to_date!r}")
 
         date_filter = f"AND Date <= '{up_to_date}'" if up_to_date else ""

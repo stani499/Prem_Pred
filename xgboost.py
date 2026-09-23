@@ -34,7 +34,7 @@ from scipy.optimize import minimize
 
 from models.poisson import PoissonModel, is_promoted_team
 from models.elo     import EloManager
-from database       import SEASON_START_MONTH
+from database import SEASON_START_MONTH, get_current_season
 
 try:
     import optuna
@@ -180,10 +180,7 @@ ROOKIE_FALLBACK = {
     "points": 0.4, "xg_gen": 0.70, "xg_con": 1.75,
     "shots": 7.5, "shots_on_target": 2.3, "goals_conceded": 1.75, "last_match_date": None,
 }
-MID_TABLE_FALLBACK = {
-    "points": 0.6, "xg_gen": 0.90, "xg_con": 1.55,
-    "shots": 9.0, "shots_on_target": 2.9, "goals_conceded": 1.55, "last_match_date": None,
-}
+
 
 
 class XGBoostModel:
@@ -311,9 +308,7 @@ class XGBoostModel:
 
     def _get_prev_season_avg(self, team: str, current_season: str | None = None) -> dict:
         if current_season is None:
-            import datetime as _dt
-            now            = _dt.datetime.now()
-            current_season = f"{now.year}/{now.year + 1}" if now.month >= SEASON_START_MONTH else f"{now.year - 1}/{now.year}"
+            current_season = get_current_season()
 
         if self._is_promoted_team(team, current_season):
             return ROOKIE_FALLBACK.copy()
@@ -393,9 +388,7 @@ class XGBoostModel:
 
         # Dinamikus szezon meghatározás, ha nem adták meg expliciten
         if season is None:
-            import datetime as _dt
-            now = _dt.datetime.now()
-            season = f"{now.year}/{now.year + 1}" if now.month >= SEASON_START_MONTH else f"{now.year - 1}/{now.year}"
+            season = get_current_season()
 
         h_stats = self._get_rolling_stats(home_team, date) or self._get_prev_season_avg(home_team, current_season=season)
         a_stats = self._get_rolling_stats(away_team, date) or self._get_prev_season_avg(away_team, current_season=season)
