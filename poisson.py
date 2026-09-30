@@ -31,10 +31,10 @@ def is_promoted_team(db, team: str, season: str) -> bool:
 
 
 TIME_DECAY_ALPHA   = 0.0035
-H2H_MIN_MATCHES    = 5      # volt: 3 – 3 meccs statisztikailag nem megbízható (CI túl széles)
-H2H_MAX_MATCHES    = 8      # volt: 5
-H2H_MAX_ADJ_MIN    = 0.15   # max korrekció H2H_MIN_MATCHES meccsnél (volt: fix 0.35)
-H2H_MAX_ADJ_MAX    = 0.30   # max korrekció H2H_MAX_MATCHES meccsnél (volt: fix 0.35)
+H2H_MIN_MATCHES    = 3   
+H2H_MAX_MATCHES    = 4    
+H2H_MAX_ADJ_MIN    = 0.15   # max korrekció H2H_MIN_MATCHES meccsnél 
+H2H_MAX_ADJ_MAX    = 0.30   # max korrekció H2H_MAX_MATCHES meccsnél 
 H2H_TIME_ALPHA     = 0.003  # idő-decay H2H meccsekre (~3 év felezési idő)
 DIXON_COLES_RHO    = -0.18
 HOME_LOCATION_W    = 1.0
@@ -212,9 +212,6 @@ class PoissonModel:
         elif x == 1 and y == 1: return 1 - rho
         return 1.0
 
-    def _is_promoted_team(self, team: str, season: str) -> bool:
-        return is_promoted_team(self.db, team, season)
-
     def _get_weighted_stats(self, team: str, is_home: bool, season: str, up_to_date: str | None) -> tuple[float, float]:
         """
         Exponenciálisan és helyszín szerint súlyozott támadó/védekező erőt számít.
@@ -245,26 +242,22 @@ class PoissonModel:
 
         df = self.db.execute_query(query, params)
         if df.empty:
-            return (0.65, 1.80) if self._is_promoted_team(team, season) else (0.90, 1.55)
+            return (0.65, 1.80) if is_promoted_team(self.db, team, season) else (0.90, 1.55)
 
         df = df.copy()
         df["Date"]        = pd.to_datetime(df["Date"])
         ref_date          = pd.to_datetime(up_to_date) if up_to_date else df["Date"].max()
         df["time_weight"] = np.exp(-self.alpha * (ref_date - df["Date"]).dt.days)
-        df["loc_weight"]  = df.apply(
-            lambda r: (self.HOME_WEIGHT if r["HomeTeam"] == team else self.AWAY_WEIGHT) if is_home
-                      else (self.AWAY_WEIGHT if r["HomeTeam"] == team else self.HOME_WEIGHT),
-            axis=1,
-        )
+        
+        is_home_match = df["HomeTeam"] == team
+        df["loc_weight"] = np.where(is_home_match == is_home, self.HOME_WEIGHT, self.AWAY_WEIGHT)
         df["w"]  = df["time_weight"] * df["loc_weight"]
         total_w  = df["w"].sum()
-        if total_w == 0:
-            return 1.0, 1.0
+        if total_w == 0: return 1.0, 1.0
 
-        h_col = "HxG" if df["HxG"].notnull().mean() > 0.5 else "FTHG"
-        a_col = "AxG" if df["AxG"].notnull().mean() > 0.5 else "FTAG"
-        df["scored"]   = df.apply(lambda r: r[h_col] if r["HomeTeam"] == team else r[a_col], axis=1)
-        df["conceded"] = df.apply(lambda r: r[a_col] if r["HomeTeam"] == team else r[h_col], axis=1)
+        h_col, a_col = ("HxG", "AxG") if df["HxG"].notnull().mean() > 0.5 else ("FTHG", "FTAG")
+        df["scored"]   = np.where(is_home_match, df[h_col], df[a_col])
+        df["conceded"] = np.where(is_home_match, df[a_col], df[h_col])
 
         att  = float((df["scored"]   * df["w"]).sum() / total_w)
         def_ = float((df["conceded"] * df["w"]).sum() / total_w)
