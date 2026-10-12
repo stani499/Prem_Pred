@@ -11,31 +11,10 @@ Működése:
 import numpy as np
 import pandas as pd
 from scipy.stats import poisson
-
-
-def is_promoted_team(db, team: str, season: str) -> bool:
-    """
-    Igaz, ha a csapat az előző PL szezonban egyetlen mérkőzésen sem szerepelt.
-    Ez a kanonikus implementáció – Poisson, Logisztikus és XGBoost mind ezt hívja.
-    Paraméteres lekérdezést használ, hogy az aposztróf-escape ne szivárogjon a DataFrame-be.
-    """
-    parts       = season.split("/")
-    prev_season = f"{int(parts[0]) - 1}/{int(parts[1]) - 1}"
-    df = db.execute_query(
-        "SELECT COUNT(*) as cnt FROM matches WHERE (HomeTeam = ? OR AwayTeam = ?) AND Season = ?",
-        [team, team, prev_season],
-    )
-    if df.empty:
-        return True
-    return int(df.iloc[0]["cnt"]) == 0
+from src.team_stats import is_promoted_team
 
 
 TIME_DECAY_ALPHA   = 0.0035
-H2H_MIN_MATCHES    = 3   
-H2H_MAX_MATCHES    = 4    
-H2H_MAX_ADJ_MIN    = 0.15   # max korrekció H2H_MIN_MATCHES meccsnél 
-H2H_MAX_ADJ_MAX    = 0.30   # max korrekció H2H_MAX_MATCHES meccsnél 
-H2H_TIME_ALPHA     = 0.003  # idő-decay H2H meccsekre (~3 év felezési idő)
 DIXON_COLES_RHO    = -0.18
 HOME_LOCATION_W    = 1.0
 AWAY_LOCATION_W    = 0.85
@@ -45,7 +24,7 @@ LAMBDA_MAX         = 6.0
 LEAGUE_FALLBACK_H  = 1.5
 LEAGUE_FALLBACK_A  = 1.2
 RECENT_MATCH_LIMIT = 15
-MIN_MATCHES_BLEND  = 30  # ez alatt az előző szezon adataival keverünk
+MIN_MATCHES_BLEND  = 30  
 
 
 class PoissonModel:
@@ -86,18 +65,16 @@ class PoissonModel:
         safe_avg_h = max(league_avg_h, 0.1)
         safe_avg_a = max(league_avg_a, 0.1)
 
+        # Hazai pálya előny: a csapatstatisztikák (_get_weighted_stats) vegyes
+        # hazai+vendég meccsekből készülnek, a helyszín csak a súlyt módosítja (1.0 / 0.85).
+        # A hazai előnyt ezért a ligaátlagokkal való normalizálás hozza: egy átlagos csapatpárra
+        # λ_home ≈ liga hazai átlag, λ_away ≈ liga vendég átlag (h_att·a_def/avg_a, ill. a_att·h_def/avg_h).
         lambda_home = (h_att / safe_avg_h) * (a_def / safe_avg_a) * safe_avg_h
         lambda_away = (a_att / safe_avg_a) * (h_def / safe_avg_h) * safe_avg_a
 
-        # H2H korrekció: ha a két csapat egymás ellen historikusan szignifikánsan
-        # eltérően teljesít az általános formájuktól, max ±35%-ot módosít.
-        # A modell saját lambdáját adjuk referenciaként (nem liga-átlagot),
-        # hogy erős csapatok egymás elleni meccsei is pontosan korrekciózzanak.
-        h2h_adj_h, h2h_adj_a = self._get_h2h_lambda_adjustment(
-            home_team, away_team, lambda_home, lambda_away, up_to_date
-        )
-        lambda_home = max(min(lambda_home * h2h_adj_h, LAMBDA_MAX), LAMBDA_MIN)
-        lambda_away = max(min(lambda_away * h2h_adj_a, LAMBDA_MAX), LAMBDA_MIN)
+    
+        lambda_home = max(min(lambda_home, LAMBDA_MAX), LAMBDA_MIN)
+        lambda_away = max(min(lambda_away, LAMBDA_MAX), LAMBDA_MIN)
 
         result = self._build_result(lambda_home, lambda_away)
         self._cache[cache_key] = result
@@ -111,74 +88,7 @@ class PoissonModel:
         """Előre megadott várható gólokból számít eredmény-eloszlást (külső prior integrálásához)."""
         return self._build_result(max(float(lambda_home), LAMBDA_MIN), max(float(lambda_away), LAMBDA_MIN))
 
-    def _get_h2h_lambda_adjustment(
-        self,
-        home_team: str,
-        away_team: str,
-        lambda_home: float,
-        lambda_away: float,
-        up_to_date: str | None,
-        min_matches: int  = H2H_MIN_MATCHES,
-        max_matches: int  = H2H_MAX_MATCHES,
-        max_adj_min: float = H2H_MAX_ADJ_MIN,
-        max_adj_max: float = H2H_MAX_ADJ_MAX,
-        time_alpha: float  = H2H_TIME_ALPHA,
-    ) -> tuple[float, float]:
-        """
-        H2H alapú lambda korrekció – javított változat.
-
-        Változások:
-          - min_matches: 3 → 5  (3 meccsnél a CI akkora, hogy inkább zajt ad mint jelet)
-          - max_matches: 5 → 8  (nagyobb minta → értelmesebb súlyozás)
-          - Idő-decay: régebbi H2H meccsek exponenciálisan kevesebbet számítanak
-          - Dinamikus max_adj: kis mintánál ±15%, teljes mintánál ±30%
-          - Paraméteres SQL (f-string helyett → konzisztens a többi modellel)
-        """
-        params = [home_team, away_team]
-        date_filter = ""
-        if up_to_date:
-            date_filter = "AND Date < ?"
-            params.append(str(up_to_date))
-        params.append(max_matches)
-
-        df = self.db.execute_query(f"""
-            SELECT FTHG AS h_goals, FTAG AS a_goals, Date
-            FROM matches
-            WHERE HomeTeam = ? AND AwayTeam = ?
-            {date_filter}
-            ORDER BY Date DESC LIMIT ?
-        """, params)
-
-        if df is None or len(df) < min_matches:
-            return 1.0, 1.0
-
-        # Idő-súlyozás: régebbi meccsek kevesebbet számítanak
-        df = df.copy()
-        df["Date"]        = pd.to_datetime(df["Date"])
-        ref_date          = pd.to_datetime(up_to_date) if up_to_date else df["Date"].max()
-        df["time_weight"] = np.exp(-time_alpha * (ref_date - df["Date"]).dt.days.clip(lower=0))
-        total_w = df["time_weight"].sum()
-        if total_w <= 0:
-            return 1.0, 1.0
-
-        wtd_h = float((df["h_goals"] * df["time_weight"]).sum() / total_w)
-        wtd_a = float((df["a_goals"] * df["time_weight"]).sum() / total_w)
-
-        raw_adj_h = wtd_h / max(lambda_home, 0.1)
-        raw_adj_a = wtd_a / max(lambda_away, 0.1)
-
-        # Dinamikus max_adj: mintaszámtól függ (kis minta → konzervatívabb korrekció)
-        n          = len(df)
-        blend_frac = min((n - min_matches) / max(max_matches - min_matches, 1), 1.0)
-        max_adj    = max_adj_min + blend_frac * (max_adj_max - max_adj_min)
-
-        sample_weight = min(n / max_matches, 1.0)
-        adj_h = 1.0 + sample_weight * (raw_adj_h - 1.0)
-        adj_a = 1.0 + sample_weight * (raw_adj_a - 1.0)
-
-        adj_h = max(1.0 - max_adj, min(1.0 + max_adj, adj_h))
-        adj_a = max(1.0 - max_adj, min(1.0 + max_adj, adj_a))
-        return adj_h, adj_a
+    
 
     def _build_result(self, lambda_home: float, lambda_away: float) -> dict:
         """Poisson-eloszlásból és Dixon-Coles korrekcióból számítja a valószínűségeket."""
@@ -255,9 +165,12 @@ class PoissonModel:
         total_w  = df["w"].sum()
         if total_w == 0: return 1.0, 1.0
 
-        h_col, a_col = ("HxG", "AxG") if df["HxG"].notnull().mean() > 0.5 else ("FTHG", "FTAG")
-        df["scored"]   = np.where(is_home_match, df[h_col], df[a_col])
-        df["conceded"] = np.where(is_home_match, df[a_col], df[h_col])
+        use_xg = df["HxG"].notnull().mean() > 0.5
+        h_vals = df["HxG"].fillna(df["FTHG"]) if use_xg else df["FTHG"]
+        a_vals = df["AxG"].fillna(df["FTAG"]) if use_xg else df["FTAG"]
+
+        df["scored"]   = np.where(is_home_match, h_vals, a_vals)
+        df["conceded"] = np.where(is_home_match, a_vals, h_vals)
 
         att  = float((df["scored"]   * df["w"]).sum() / total_w)
         def_ = float((df["conceded"] * df["w"]).sum() / total_w)
@@ -281,11 +194,12 @@ class PoissonModel:
         ref_date     = pd.to_datetime(up_to_date) if up_to_date else df["Date"].max()
         df["weight"] = np.exp(-self.alpha * (ref_date - df["Date"]).dt.days)
 
-        h_col  = "HxG" if df["HxG"].notnull().mean() > 0.5 else "FTHG"
-        a_col  = "AxG" if df["AxG"].notnull().mean() > 0.5 else "FTAG"
+        use_xg = df["HxG"].notnull().mean() > 0.5
+        h_vals = df["HxG"].fillna(df["FTHG"]) if use_xg else df["FTHG"]
+        a_vals = df["AxG"].fillna(df["FTAG"]) if use_xg else df["FTAG"]
         w_sum  = df["weight"].sum()
-        curr_h = float((df[h_col] * df["weight"]).sum() / w_sum)
-        curr_a = float((df[a_col] * df["weight"]).sum() / w_sum)
+        curr_h = float((h_vals * df["weight"]).sum() / w_sum)
+        curr_a = float((a_vals * df["weight"]).sum() / w_sum)
 
         if len(df) >= MIN_MATCHES_BLEND:
             return curr_h, curr_a

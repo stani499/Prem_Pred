@@ -6,6 +6,7 @@ import os
 import re
 import time
 import json
+import logging
 import threading
 import datetime
 import urllib.request
@@ -17,6 +18,14 @@ import streamlit as st
 from understatapi import UnderstatClient
 
 SEASON_START_MONTH = 8
+
+logger = logging.getLogger(__name__)
+
+
+class DatabaseError(RuntimeError):
+    """Adatbázis-lekérdezés hibája. Szándékosan NEM nyeljük el: egy üres DataFrame-et
+    a hívók "nincs adat"-ként értelmeznék (pl. egy csapatot újoncnak), és csendben hibás
+    predikciót kapnánk."""
 
 
 TEAM_NAME_MAPPING = {
@@ -150,33 +159,72 @@ def _fetch_football_data_org(season: str, timeout: int = 15) -> "pd.DataFrame | 
     return df if not df.empty else None
 
 
+def _enrich_with_shots(df: pd.DataFrame, season: str) -> pd.DataFrame:
+    """
+    A football-data.org API nem ad lövésadatot (HS/AS_/HST/AST = None). A modellek viszont
+    lövésekkel tanultak, ezért az élő szezon meccseihez a football-data.co.uk CSV-ből pótoljuk.
+    Illesztés: HomeTeam + AwayTeam (egy szezonban egy párosítás egyszer fordul elő hazai/vendég
+    szerepben, így egyértelmű; a dátum időzóna-eltérése sem okoz gondot).
+    Hiba esetén az eredeti DataFrame-et adja vissza (a lövések ekkor hiányoznak).
+    """
+    try:
+        parts = season.split("/")
+        slug  = parts[0][2:] + parts[1][2:]
+        raw   = pd.read_csv(f"https://www.football-data.co.uk/mmz4281/{slug}/E0.csv")
+        raw   = raw.dropna(subset=["HomeTeam", "AwayTeam"]).copy()
+        raw["HomeTeam"] = raw["HomeTeam"].replace(TEAM_NAME_MAPPING)
+        raw["AwayTeam"] = raw["AwayTeam"].replace(TEAM_NAME_MAPPING)
+        shots = (
+            raw[["HomeTeam", "AwayTeam", "HS", "AS", "HST", "AST"]]
+            .rename(columns={"AS": "AS_"})
+            .drop_duplicates(subset=["HomeTeam", "AwayTeam"])
+        )
+        cols = list(df.columns)
+        out  = df.drop(columns=["HS", "AS_", "HST", "AST"]).merge(
+            shots, on=["HomeTeam", "AwayTeam"], how="left"
+        )
+        filled = int(out["HS"].notnull().sum())
+        print(f"✅ Lövésadatok pótolva a football-data.co.uk-ból: {filled}/{len(out)} meccs.")
+        return out[cols]
+    except Exception as e:
+        print(f"⚠️ Lövésadatok pótlása sikertelen ({e}) – a lövés-featurek hiányozni fognak.")
+        return df
+
+
 class DataLayer:
     """Egyetlen belépési pont az adatbázis felé. Streamlitnél @st.cache_resource-szal példányosítjuk."""
 
     def __init__(self):
         # RLock (re-entrant): szükséges, mert pl. update_league_standings lock alatt hívja execute_query-t
         self.lock = threading.RLock()
+        os.makedirs("data", exist_ok=True)   # friss klónnál (data/ a .gitignore-ban) még nincs mappa
         self.con  = duckdb.connect("data/premier_league.db", config={"worker_threads": 1, "access_mode": "READ_WRITE"})
 
         self.team_mapping = TEAM_NAME_MAPPING
         self.create_tables()
 
-    def execute_query(self, query: str, params: list = None) -> pd.DataFrame:
-        """Thread-biztos SELECT; paraméteres lekérdezés SQL injection ellen."""
+    def execute_query(self, query: str, params: list | None = None) -> pd.DataFrame:
+        """
+        Thread-biztos SELECT; paraméteres lekérdezés SQL injection ellen.
+
+        Hiba esetén DatabaseError-t dob (a hibát előtte naplózza). Üres DataFrame-et
+        csak valódi, üres találati halmaz esetén ad vissza.
+        """
         with self.lock:
             try:
-                return self.con.execute(query, params or []).fetchdf()
-            except Exception:
-                # fetchdf() néha nem elérhető régebbi duckdb verzióknál – arrow fallback
+                cur = self.con.execute(query, params or [])
                 try:
-                    rel = self.con.execute(query, params or [])
-                    arrow_res = rel.arrow()
+                    return cur.fetchdf()
+                except AttributeError:
+                    # fetchdf() régebbi duckdb verzióknál nem elérhető – arrow fallback
+                    # (csak az eredmény-konverziót ismételjük, a lekérdezést nem futtatjuk újra)
+                    arrow_res = cur.arrow()
                     if hasattr(arrow_res, "read_all"):
                         arrow_res = arrow_res.read_all()
                     return arrow_res.to_pandas()
-                except Exception as e:
-                    print(f"❌ execute_query hiba: {e}\nQuery: {query}")
-                    return pd.DataFrame()
+            except Exception as e:
+                logger.exception("execute_query hiba: %s | Query: %s", e, " ".join(query.split()))
+                raise DatabaseError(f"Adatbázis-lekérdezés sikertelen: {e}") from e
 
     def create_tables(self):
         """Létrehozza az összes szükséges táblát, ha még nem léteznek."""
@@ -213,7 +261,8 @@ class DataLayer:
                 PRIMARY KEY (season, team_name)
             )
         """)
-        # Migráció: ha a régi séma (Season oszlop nélkül) van, adjuk hozzá
+
+      
         try:
             cols = self.con.execute("DESCRIBE league_standings").fetchdf()["column_name"].tolist()
             if "season" not in cols:
@@ -242,7 +291,7 @@ class DataLayer:
         _last = getattr(self, "_last_update_ts", 0)
         if not force and (_now - _last) < 600:  # 10 perc throttle
             print(f"[update_data] Kihagyva – utolsó frissítés {int(_now - _last)}s-sel ezelőtt volt.")
-            return False  # <--- Üres return helyett False
+            return False
 
         with self.lock:
             try:
@@ -250,18 +299,10 @@ class DataLayer:
             except Exception:
                 count_before = 0
         
-        self._last_update_ts = _now  # csak sikeres belépés után állítjuk be
+        self._last_update_ts = _now
         cols = ["Season", "Date", "HomeTeam", "AwayTeam", "FTHG", "FTAG", "FTR", "HS", "AS", "HST", "AST"]
-        local_files = {
-            "2010/2011": "data/10-11.csv", "2011/2012": "data/11-12.csv",
-            "2012/2013": "data/12-13.csv", "2013/2014": "data/13-14.csv",
-            "2014/2015": "data/14-15.csv", "2015/2016": "data/15-16.csv",
-            "2016/2017": "data/16-17.csv", "2017/2018": "data/17-18.csv",
-            "2018/2019": "data/18-19.csv", "2019/2020": "data/19-20.csv",
-            "2020/2021": "data/20-21.csv", "2021/2022": "data/21-22.csv",
-            "2022/2023": "data/22-23.csv", "2023/2024": "data/23-24.csv",
-            "2024/2025": "data/24-25.csv", "2025/2026": "data/25-26.csv",
-        }
+        local_files = {f"20{i}/20{i+1}": f"data/{i}-{i+1}.csv" for i in range(10, 26)}
+
         all_data = []
         for season_name, path in local_files.items():
             if os.path.exists(path):
@@ -288,16 +329,17 @@ class DataLayer:
 
         live_feed_ok = False
 
-        # 1. Elsődleges forrás: football-data.org API (gyorsabban frissül, ingyenes kulccsal)
+        # 1. Elsődleges forrás: football-data.org API 
         df_primary = _fetch_football_data_org(_live_season, timeout=15)
         if df_primary is not None and not df_primary.empty:
+            df_primary = _enrich_with_shots(df_primary, _live_season)
             all_data.append(df_primary)
             live_feed_ok = True
             print(f"✅ {_live_season} élő adat betöltve – football-data.org ({len(df_primary)} meccs).")
         else:
             print(f"ℹ️ football-data.org nem elérhető, backup forrás próbálása...")
 
-        # 2. Backup forrás: football-data.co.uk (CSV, azonos formátum mint a historikus fájlok)
+        # 2. Backup forrás: football-data.co.uk 
         if not live_feed_ok:
             try:
                 live_url = f"https://www.football-data.co.uk/mmz4281/{_fdcouk_slug}/E0.csv"
@@ -311,50 +353,71 @@ class DataLayer:
                     live_feed_ok = True
                     print(f"✅ {_live_season} backup adat betöltve – football-data.co.uk ({len(df_live)} meccs).")
             except Exception:
-                print("⚠️ football-data.co.uk backup sem elérhető vagy még nincs lejátszott meccs.")
+                print("⚠️ football-data.co.uk backup sem elérhető.")
 
+        count_after = count_before
         if all_data:
             final_df        = pd.concat(all_data, ignore_index=True)
             final_df["HxG"] = None
             final_df["AxG"] = None
+            # Meglévő xG megőrzése: ha az Understat épp nem elérhető, ne vesszen el minden xG
+            try:
+                with self.lock:
+                    old_xg = self.con.execute(
+                        "SELECT Season, HomeTeam, AwayTeam, HxG, AxG FROM matches WHERE HxG IS NOT NULL"
+                    ).fetchdf()
+                if not old_xg.empty:
+                    old_xg = old_xg.drop_duplicates(subset=["Season", "HomeTeam", "AwayTeam"])
+                    final_df = (
+                        final_df.drop(columns=["HxG", "AxG"])
+                        .merge(old_xg, on=["Season", "HomeTeam", "AwayTeam"], how="left")
+                    )
+            except Exception as e:
+                print(f"⚠️ Meglévő xG megőrzése sikertelen: {e}")
+            # Meglévő lövésadatok megőrzése az élő szezonra (ugyanaz az elv, mint az xG-nél):
+            # ha a football-data.co.uk épp nem elérhető vagy le van maradva, a korábban már
+            # letöltött lövések ne vesszenek el a teljes újraírásnál.
+            try:
+                with self.lock:
+                    old_sh = self.con.execute(
+                        "SELECT Season, HomeTeam, AwayTeam, HS AS o_HS, AS_ AS o_AS_, HST AS o_HST, AST AS o_AST "
+                        "FROM matches WHERE Season = ? AND HS IS NOT NULL",
+                        [_live_season],
+                    ).fetchdf()
+                if not old_sh.empty:
+                    old_sh = old_sh.drop_duplicates(subset=["Season", "HomeTeam", "AwayTeam"])
+                    cols_before = list(final_df.columns)
+                    merged = final_df.merge(old_sh, on=["Season", "HomeTeam", "AwayTeam"], how="left")
+                    for c in ("HS", "AS_", "HST", "AST"):
+                        merged[c] = pd.to_numeric(merged[c], errors="coerce").fillna(merged[f"o_{c}"])
+                    final_df = merged[cols_before]
+            except Exception as e:
+                print(f"⚠️ Meglévő lövések megőrzése sikertelen: {e}")
+            # Ha az élő szezon egyben CSV-szezon is (pl. augusztus előtt), ugyanaz a meccs kétszer szerepelne:
+            # az élő feed sora (később hozzáfűzve) nyer.
+            final_df = final_df.drop_duplicates(subset=["Season", "HomeTeam", "AwayTeam"], keep="last")
+
             with self.lock:
                 self.con.execute("BEGIN TRANSACTION")
                 try:
+                    # Szezononkénti csere: csak azokat a szezonokat írjuk újra, amelyekről friss adatunk van.
+                    # A többi (pl. nem letölthető) szezon sorai érintetlenek maradnak.
+                    keep_live_rows = not live_feed_ok
                     if live_feed_ok:
-                        # ── UPSERT logika az élő szezonhoz ──────────────────────────────
-                        # Csak akkor töröljük+írjuk újra a live szezont ha az API legalább
-                        # annyi meccset ad vissza mint amennyi már a DB-ben van.
-                        # Ez megakadályozza hogy egy késő API-frissítés elveszítse
-                        # a már beépített (pl. football-data.co.uk backup-ból érkezett) meccseket.
-                        api_live_count = len(final_df[final_df["Season"] == _live_season])
-                        db_live_count_row = self.con.execute(
-                            f"SELECT COUNT(*) FROM matches WHERE Season = '{_live_season}'"
-                        ).fetchone()
-                        db_live_count = db_live_count_row[0] if db_live_count_row else 0
-
-                        if api_live_count >= db_live_count:
-                            # Az API teljesebb vagy egyenlő → teljes csere
-                            self.con.execute("DELETE FROM matches")
-                            self.con.append("matches", final_df)
-                            print(f"✅ Teljes csere: API={api_live_count} >= DB={db_live_count} ({_live_season})")
-                        else:
-                            # Az API kevesebbet ad vissza → csak a CSV-szezonokat frissítjük,
-                            # a live szezon DB-sorait MEGTARTJUK (nem töröljük)
-                            csv_seasons = "', '".join(local_files.keys())
-                            self.con.execute(f"DELETE FROM matches WHERE Season IN ('{csv_seasons}')")
-                            csv_df = final_df[final_df["Season"] != _live_season]
-                            if not csv_df.empty:
-                                self.con.append("matches", csv_df)
-                            print(
-                                f"⚠️ Live szezon megtartva: API={api_live_count} < DB={db_live_count} ({_live_season})"
-                                f" – CSV-szezons frissítve, live DB-sorok érintetlenek."
-                            )
-                    else:
-                        # Live feed nem elérhető: csak a CSV-szezonokat töröljük,
-                        # a live szezon meglévő DB-sorait MEGTARTJUK
-                        csv_seasons = "', '".join(local_files.keys())
-                        self.con.execute(f"DELETE FROM matches WHERE Season IN ('{csv_seasons}')")
-                        self.con.append("matches", final_df)
+                        # Késő/hiányos API-válasz ne törölje a DB-ben már meglévő élő meccseket.
+                        api_live_count = int((final_df["Season"] == _live_season).sum())
+                        db_live_count  = self.con.execute(
+                            "SELECT COUNT(*) FROM matches WHERE Season = ?", [_live_season]
+                        ).fetchone()[0]
+                        if api_live_count < db_live_count:
+                            keep_live_rows = True
+                            print(f"⚠️ Live szezon megtartva: API={api_live_count} < DB={db_live_count} ({_live_season})")
+                    df_write = final_df[final_df["Season"] != _live_season] if keep_live_rows else final_df
+                    if not df_write.empty:
+                        write_seasons = sorted(df_write["Season"].unique())
+                        placeholders  = ", ".join("?" * len(write_seasons))
+                        self.con.execute(f"DELETE FROM matches WHERE Season IN ({placeholders})", write_seasons)
+                        self.con.append("matches", df_write)
                     self.con.execute("COMMIT")
                     total = self.con.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
                     print(f"✅ {total} meccs az adatbázisban.")
@@ -399,50 +462,41 @@ class DataLayer:
                     "HxG_val":         df["xG"].apply(lambda x: float(x["h"])),
                     "AxG_val":         df["xG"].apply(lambda x: float(x["a"])),
                 }))
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"⚠️ Understat xG letöltés sikertelen ({year}): {e}")
 
         if not all_xg_data: return
         df_xg = pd.concat(all_xg_data, ignore_index=True)
         df_xg["HomeTeam_Mapped"] = df_xg["HomeTeam_Mapped"].replace(self.team_mapping)
         df_xg["AwayTeam_Mapped"] = df_xg["AwayTeam_Mapped"].replace(self.team_mapping)
 
-        with self.lock:
-            df_matches = self.con.execute("SELECT * FROM matches").df()
-            
-        if "HxG" in df_matches.columns:
-            df_matches = df_matches.drop(columns=["HxG", "AxG"])
+        # Egy meccs-kulcsra egyetlen xG-sor (különben az UPDATE ... FROM többértelmű lenne)
+        df_xg = df_xg.drop_duplicates(subset=["Season_US", "HomeTeam_Mapped", "AwayTeam_Mapped"])
 
-        # Dátum helyett Szezon + Hazai + Vendég alapján kapcsolunk! Ez bolondbiztos.
-        df_merged = pd.merge(
-            df_matches, 
-            df_xg,
-            left_on=["Season", "HomeTeam", "AwayTeam"], 
-            right_on=["Season_US", "HomeTeam_Mapped", "AwayTeam_Mapped"], 
-            how="left"
-        )
-        
-        df_merged = df_merged.drop_duplicates(subset=["Date", "HomeTeam", "AwayTeam"], keep="first")
-        df_merged["HxG"] = df_merged["HxG_val"]
-        df_merged["AxG"] = df_merged["AxG_val"]
-
-        df_final = df_merged.drop(columns=["Season_US", "HomeTeam_Mapped", "AwayTeam_Mapped", "HxG_val", "AxG_val"])
-        # FONTOS: string marad ("2026-08-16"), NEM Timestamp!
-        # Ha Timestamp kerül a DB-be, a CAST(Date AS TEXT) "2026-08-16 00:00:00"-t ad,
-        # ami az FTR-szűrőt és a fixtures szinkront tönkreteszi a második pipeline-futásnál.
-        df_final["Date"] = pd.to_datetime(df_final["Date"], errors="coerce").dt.strftime("%Y-%m-%d")
-
+        # Csak a HxG/AxG oszlopokat frissítjük helyben: nincs teljes tábla-újraírás, így a Date oszlop
+        # típusa sem változik, és a két lock közötti időablakban érkező új meccsek sem vesznek el.
         with self.lock:
             self.con.execute("BEGIN TRANSACTION")
             try:
-                self.con.execute("DELETE FROM matches")
-                self.con.append("matches", df_final)
+                self.con.register("xg_staging", df_xg)
+                self.con.execute("""
+                    UPDATE matches SET HxG = x.HxG_val, AxG = x.AxG_val
+                    FROM xg_staging x
+                    WHERE matches.Season   = x.Season_US
+                      AND matches.HomeTeam = x.HomeTeam_Mapped
+                      AND matches.AwayTeam = x.AwayTeam_Mapped
+                """)
                 self.con.execute("COMMIT")
             except Exception as e:
                 self.con.execute("ROLLBACK")
                 print(f"❌ xG visszaírás sikertelen: {e}")
                 return
-        print(f"✅ xG szinkronizálva ({len(df_final)} meccs).")
+            finally:
+                try:
+                    self.con.unregister("xg_staging")
+                except Exception:
+                    pass
+        print(f"✅ xG szinkronizálva ({len(df_xg)} Understat-meccs).")
         # Tabella automatikus frissítése az aktuális szezonra
         try:
             self.update_league_standings()
@@ -464,10 +518,10 @@ class DataLayer:
         if season is None:
             
             _candidate = get_current_season()
-            # Ellenőrizzük, hogy van-e adat a kandidált szezonhoz; ha nincs, lépünk egyet vissza
+            # Ellenőrizzük, hogy van-e adat a kiválasztott szezonhoz; ha nincs, lépünk egyet vissza
             try:
                 _check = self.con.execute(
-                    f"SELECT COUNT(*) AS cnt FROM matches WHERE Season = '{_candidate}'"
+                    "SELECT COUNT(*) AS cnt FROM matches WHERE Season = ?", [_candidate]
                 ).fetchone()
                 if _check and _check[0] == 0:
                     # Nincs adat az aktuális szezonhoz, a legutóbbi elérhető szezont használjuk
@@ -483,11 +537,13 @@ class DataLayer:
         if up_to_date and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", up_to_date):
             raise ValueError(f"Érvénytelen dátum formátum: {up_to_date!r}")
 
-        date_filter = f"AND Date <= '{up_to_date}'" if up_to_date else ""
+        # A szűrő szerkezete konstans, az értékek paraméterként kerülnek át (nincs string-interpoláció)
+        date_filter = "AND Date <= ?" if up_to_date else ""
+        base_params = [season] + ([up_to_date] if up_to_date else [])
 
         # Pure SQL aggregálás – sokkal gyorsabb, mint soronként iterálni
         sql = f"""
-        WITH season_matches AS (SELECT * FROM matches WHERE Season = '{season}' {date_filter}),
+        WITH season_matches AS (SELECT * FROM matches WHERE Season = ? {date_filter}),
         home_stats AS (
             SELECT HomeTeam AS team, COUNT(*) AS played, SUM(FTHG) AS gf, SUM(FTAG) AS ga,
                 SUM(CASE WHEN FTR='H' THEN 3 WHEN FTR='D' THEN 1 ELSE 0 END) AS points,
@@ -524,15 +580,15 @@ class DataLayer:
         """
 
         with self.lock:
-            result_df = self.con.execute(sql).fetchdf()
+            result_df = self.con.execute(sql, base_params).fetchdf()
             if result_df.empty:
                 return
 
             avg_sql = f"""
             WITH base AS (
-                SELECT Date, HomeTeam AS team, FTHG AS gf FROM matches WHERE Season='{season}' {date_filter}
+                SELECT Date, HomeTeam AS team, FTHG AS gf FROM matches WHERE Season = ? {date_filter}
                 UNION ALL
-                SELECT Date, AwayTeam AS team, FTAG AS gf FROM matches WHERE Season='{season}' {date_filter}
+                SELECT Date, AwayTeam AS team, FTAG AS gf FROM matches WHERE Season = ? {date_filter}
             ),
             ranked AS (SELECT team, gf, ROW_NUMBER() OVER (PARTITION BY team ORDER BY Date DESC) AS rn FROM base)
             SELECT team,
@@ -540,7 +596,7 @@ class DataLayer:
                 ROUND(AVG(CASE WHEN rn<=10 THEN gf END), 2) AS avg_10
             FROM ranked GROUP BY team
             """
-            avg_df = self.con.execute(avg_sql).fetchdf()
+            avg_df = self.con.execute(avg_sql, base_params + base_params).fetchdf()
 
             avg_map = {
                 row["team"]: {"avg_5": float(row["avg_5"] or 0.0), "avg_10": float(row["avg_10"] or 0.0)}
@@ -557,7 +613,7 @@ class DataLayer:
             # (nem append(), ami nem látja a frissen törölt sorokat ugyanazon lock alatt)
             self.con.execute("BEGIN TRANSACTION")
             try:
-                self.con.execute(f"DELETE FROM league_standings WHERE season = '{season}'")
+                self.con.execute("DELETE FROM league_standings WHERE season = ?", [season])
                 for _, r in result_df.iterrows():
                     self.con.execute(
                         """INSERT INTO league_standings

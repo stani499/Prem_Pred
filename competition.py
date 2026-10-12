@@ -10,21 +10,12 @@ competition.py  –  Ember vs. Gép Bajnokság
 
 PONTOZÁS:
   Helyes kimenetel (1X2)       → +3 pont
-  Pontos végeredmény           → +2 bónusz (összesen 5 pont)
+  Pontos végeredmény           → +2 bónusz
   Helyes BTTS                  → +1 pont
-  Max pontszám meccsenként     → 5 pont
-
-CSS:  inject_competition_css() ELTÁVOLÍTVA – az összes osztály átkerült style.css-be.
-Badge: _pts_badge() ELTÁVOLÍTVA – pts_badge() most ui_components.py-ban él;
-       importáljuk onnan.
+  Max pontszám meccsenként     → 6 pont (3 + 2 + 1)
 """
 import streamlit as st
-import pandas as pd
-import plotly.express as px
-import plotly.graph_objects as go
-from datetime import datetime
-
-from view.ui_components import pts_badge as _pts_badge   # átnevezve, visszafelé kompatibilis
+from view.ui_components import pts_badge as _pts_badge
 
 
 # ══════════════════════════════════════════════════════════════
@@ -38,24 +29,20 @@ def calculate_points(tip_outcome: str, real_outcome: str,
 
     Pontozás:
       +3  helyes kimenetel (1X2)
-      +2  pontos végeredmény (összesen 3+2=5)
+      +2  pontos végeredmény
       +1  helyes BTTS
-      Max: 5 pont / meccs
-
-    Megjegyzés: GK (gólkülönbség) bónusz szándékosan el lett távolítva,
-    mert 0-0 tipp vs 1-1 valós eredménynél is teljesült volna (gk = 0 mindkét esetben).
+      Max: 6 pont / meccs
     """
     pts = 0
     breakdown = []
 
-    # 1. Kimenetel
-    # Üres string guard: ha tip_outcome üres, nem adunk pontot ("" == "" lenne True)
+    # 1. Kimenetel (+3 pont)
     outcome_correct = bool(tip_outcome) and (tip_outcome == real_outcome)
     if outcome_correct:
         pts += 3
         breakdown.append("kimenetel")
 
-    # 2. Pontos végeredmény bónusz 
+    # 2. Pontos végeredmény bónusz (+2 pont)
     exact_score = False
     if tip_score and real_score and "-" in tip_score and "-" in real_score:
         if tip_score == real_score and outcome_correct:
@@ -65,21 +52,9 @@ def calculate_points(tip_outcome: str, real_outcome: str,
 
     # 3. BTTS (+1 pont)
     btts_correct = False
-    
-    actual_tip_btts = tip_btts
-    if tip_score and "-" in tip_score:
-        try:
-            h_goal, a_goal = tip_score.split("-")
-            if int(h_goal.strip()) > 0 and int(a_goal.strip()) > 0:
-                actual_tip_btts = "Igen"
-            else:
-                actual_tip_btts = "Nem"
-        except ValueError:
-            pass
-
-    if actual_tip_btts and real_btts and actual_tip_btts in ["Igen", "Nem"] and real_btts in ["Igen", "Nem"]:
-        btts_correct = (actual_tip_btts == real_btts)
-        if btts_correct: 
+    if tip_btts and real_btts and tip_btts in ["Igen", "Nem"] and real_btts in ["Igen", "Nem"]:
+        btts_correct = (tip_btts == real_btts)
+        if btts_correct:
             pts += 1
             breakdown.append("BTTS")
 
@@ -105,13 +80,9 @@ def _compute_summary(history: list) -> dict:
     h_correct = sum(1 for h in played if h.get("user_points", 0) >= 3)
     a_correct = sum(1 for h in played if h.get("computer_points", 0) >= 3)
 
-    # Telitalálat = pontos végeredmény flag (nem pontszám-küszöb!).
+    # Telitalálat = pontos végeredmény flag
     h_perfect = sum(1 for h in played if h.get("u_result", {}).get("exact_score", False))
     a_perfect = sum(1 for h in played if h.get("c_result", {}).get("exact_score", False))
-
-    # GK bónusz = a flag igaz (nem pontszám == 4)
-    h_gk = sum(1 for h in played if h.get("u_result", {}).get("gk_bonus", False))
-    a_gk = sum(1 for h in played if h.get("c_result", {}).get("gk_bonus", False))
 
     # BTTS-t találta el
     h_btts = sum(1 for h in played if h.get("user_btts_correct", False))
@@ -129,7 +100,6 @@ def _compute_summary(history: list) -> dict:
         "human_total": human_total, "ai_total": ai_total,
         "h_correct": h_correct, "a_correct": a_correct,
         "h_perfect": h_perfect, "a_perfect": a_perfect,
-        "h_gk": h_gk, "a_gk": a_gk,
         "h_btts": h_btts, "a_btts": a_btts,
         "h_wins": h_wins, "a_wins": a_wins, "draws_duel": draws_duel,
         "h_acc": h_acc, "a_acc": a_acc,
@@ -141,7 +111,6 @@ def _compute_summary(history: list) -> dict:
 #  SCOREBOARD
 # ══════════════════════════════════════════════════════════════
 def _render_scoreboard(s: dict, username: str):
-
     col_h, col_mid, col_a = st.columns([1, 0.45, 1], gap="small")
 
     with col_h:
@@ -150,6 +119,7 @@ def _render_scoreboard(s: dict, username: str):
             <div class="score-label">👤 {username}</div>
             <div class="score-value">{s['human_total']}</div>
             <div class="score-pts">Bajnoki Pont</div>
+        </div>
         """, unsafe_allow_html=True)
         st.markdown(f"""
         <div style="background:rgba(22,16,45,0.85);border:1px solid rgba(0,184,148,0.25);
@@ -157,7 +127,7 @@ def _render_scoreboard(s: dict, username: str):
             <div style="display:flex;justify-content:space-between;font-size:12px;padding:4px 0;border-bottom:1px solid rgba(108,63,197,0.1);"><span style="color:#7766aa;">Tippelt meccs</span><span style="font-weight:700;color:#9988bb;">{s['n']}</span></div>
             <div style="display:flex;justify-content:space-between;font-size:12px;padding:4px 0;border-bottom:1px solid rgba(108,63,197,0.1);"><span style="color:#7766aa;">Pontosság</span><span style="font-weight:700;color:#00b894;">{s['h_acc']}%</span></div>
             <div style="display:flex;justify-content:space-between;font-size:12px;padding:4px 0;border-bottom:1px solid rgba(108,63,197,0.1);"><span style="color:#7766aa;">Pontos végeredmény</span><span style="font-weight:700;color:#fdcb6e;">⭐ {s['h_perfect']}</span></div>
-            <div style="display:flex;justify-content:space-between;font-size:12px;padding:4px 0;border-bottom:1px solid rgba(108,63,197,0.1);"><span style="color:#7766aa;">GK bónusz</span><span style="font-weight:700;color:#00cec9;">🎯 {s['h_gk']}</span></div>
+            <div style="display:flex;justify-content:space-between;font-size:12px;padding:4px 0;border-bottom:1px solid rgba(108,63,197,0.1);"><span style="color:#7766aa;">BTTS találat</span><span style="font-weight:700;color:#00cec9;">🤝 {s['h_btts']}</span></div>
             <div style="display:flex;justify-content:space-between;font-size:12px;padding:4px 0;"><span style="color:#7766aa;">AI-t vertél</span><span style="font-weight:700;color:#9b59f5;">{s['h_wins']}×</span></div>
         </div>
         """, unsafe_allow_html=True)
@@ -189,50 +159,10 @@ def _render_scoreboard(s: dict, username: str):
             <div style="display:flex;justify-content:space-between;font-size:12px;padding:4px 0;border-bottom:1px solid rgba(108,63,197,0.1);"><span style="color:#7766aa;">Tippelt meccs</span><span style="font-weight:700;color:#9988bb;">{s['n']}</span></div>
             <div style="display:flex;justify-content:space-between;font-size:12px;padding:4px 0;border-bottom:1px solid rgba(108,63,197,0.1);"><span style="color:#7766aa;">Pontosság</span><span style="font-weight:700;color:#e17055;">{s['a_acc']}%</span></div>
             <div style="display:flex;justify-content:space-between;font-size:12px;padding:4px 0;border-bottom:1px solid rgba(108,63,197,0.1);"><span style="color:#7766aa;">Pontos végeredmény</span><span style="font-weight:700;color:#fdcb6e;">⭐ {s['a_perfect']}</span></div>
-            <div style="display:flex;justify-content:space-between;font-size:12px;padding:4px 0;border-bottom:1px solid rgba(108,63,197,0.1);"><span style="color:#7766aa;">GK bónusz</span><span style="font-weight:700;color:#00cec9;">🎯 {s['a_gk']}</span></div>
+            <div style="display:flex;justify-content:space-between;font-size:12px;padding:4px 0;border-bottom:1px solid rgba(108,63,197,0.1);"><span style="color:#7766aa;">BTTS találat</span><span style="font-weight:700;color:#00cec9;">🤝 {s['a_btts']}</span></div>
             <div style="display:flex;justify-content:space-between;font-size:12px;padding:4px 0;"><span style="color:#7766aa;">Embert vert</span><span style="font-weight:700;color:#9b59f5;">{s['a_wins']}×</span></div>
         </div>
         """, unsafe_allow_html=True)
-
-
-# ══════════════════════════════════════════════════════════════
-#  MINI STAT SOR
-# ══════════════════════════════════════════════════════════════
-def _render_mini_stats(s: dict):
-    if s["n"] == 0:
-        return
-    st.markdown(f"""
-    <div class="mini-stats">
-        <div class="mini-stat">
-            <div class="mini-stat-label">Tippelt meccs</div>
-            <div class="mini-stat-val">{s['n']}</div>
-        </div>
-        <div class="mini-stat">
-            <div class="mini-stat-label">Te – pontosság</div>
-            <div class="mini-stat-val" style="color:#00b894;">{s['h_acc']}%</div>
-        </div>
-        <div class="mini-stat">
-            <div class="mini-stat-label">AI – pontosság</div>
-            <div class="mini-stat-val" style="color:#e17055;">{s['a_acc']}%</div>
-        </div>
-        <div class="mini-stat">
-            <div class="mini-stat-label">Te – pontos vég.</div>
-            <div class="mini-stat-val" style="color:#fdcb6e;">⭐ {s['h_perfect']}</div>
-        </div>
-        <div class="mini-stat">
-            <div class="mini-stat-label">AI – pontos vég.</div>
-            <div class="mini-stat-val" style="color:#fdcb6e;">⭐ {s['a_perfect']}</div>
-        </div>
-        <div class="mini-stat">
-            <div class="mini-stat-label">GK bónusz (Te)</div>
-            <div class="mini-stat-val" style="color:#00cec9;">🎯 {s['h_gk']}</div>
-        </div>
-        <div class="mini-stat">
-            <div class="mini-stat-label">AI-t vertél</div>
-            <div class="mini-stat-val" style="color:#9b59f5;">{s['h_wins']}×</div>
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
 
 
 # ══════════════════════════════════════════════════════════════
@@ -249,13 +179,13 @@ def _render_achievements(s: dict, username: str):
         },
         {
             "icon": "⭐", "name": "Pontos lövész",
-            "desc": "Pontos végeredményt tippeltél (5 pt)",
+            "desc": "Pontos végeredményt tippeltél",
             "unlocked": s["h_perfect"] >= 1,
         },
         {
-            "icon": "🎯", "name": "GK Mester",
-            "desc": "Gólkülönbséget eltaláltál 3-szor",
-            "unlocked": s["h_gk"] >= 3,
+            "icon": "🤝", "name": "BTTS Mester",
+            "desc": "Mindkét csapat lő gólt eltalálva 3-szor",
+            "unlocked": s["h_btts"] >= 3,
         },
         {
             "icon": "🤖", "name": "Gépgyőző",
@@ -320,7 +250,6 @@ def _render_match_history(history: list):
 
     html = (
         '<div style="background:rgba(14,10,32,0.85);border:1px solid rgba(108,63,197,0.25);border-radius:14px;overflow:hidden;">'
-        # fejléc
         '<div style="display:flex;background:rgba(108,63,197,0.12);border-bottom:1px solid rgba(108,63,197,0.25);">'
         '<div style="' + col_style + 'flex:2;color:#7766aa;">Mérkőzés</div>'
         '<div style="' + col_style + 'flex:1.2;color:#7766aa;text-align:center;">Valós</div>'
@@ -369,12 +298,10 @@ def _render_match_history(history: list):
 
 
 def render_competition_tab(profile: dict):
-    # CSS már a style.css-ben van – inject_competition_css() hívás eltávolítva.
     history  = profile.get("history", [])
     s        = _compute_summary(history)
     username = profile.get("username", "Te")
 
-    # ── Fejléc banner ──
     st.markdown(f"""
     <div style="background:linear-gradient(135deg,#0d0920 0%,#1a0f3a 50%,#0d0920 100%);border:1px solid rgba(108,63,197,0.4);border-radius:24px;overflow:hidden;margin-bottom:4px;">
         <div style="padding:28px 32px 20px;display:flex;align-items:flex-start;gap:20px;">
@@ -426,10 +353,6 @@ def render_competition_tab(profile: dict):
         st.info("ℹ️ Még nincs lezárt tipped a bajnokságban. Menj a **🎯 Tippjáték** fülre, és indítsd el a versenyt!")
         return
 
-    # ── Scoreboard ──
     _render_scoreboard(s, username)
-
     st.markdown("<br>", unsafe_allow_html=True)
-
-    # ── Meccs napló ──
     _render_match_history(history)

@@ -1,7 +1,7 @@
 """ui_komponensek.py – Újrafelhasználható UI elemek a Premier League predikciós apphoz."""
 import os, base64
 import streamlit as st
-
+import datetime as dt
 LOGO_FOLDER = "kepek/csapatkepek/64x64"
 
 TEAM_LOGO_FILES: dict[str, str] = {
@@ -124,8 +124,12 @@ def inject_css(bg_path: str = "kepek/gyep.jpg") -> None:
         }
     """
 
+    # Az @import szabály a CSS-specifikáció szerint csak a stíluslap legelején érvényes,
+    # ezért a betűtípusok betöltése minden más szabály ELŐTT áll.
+    font_import = ("@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800"
+                   "&family=Space+Grotesk:wght@500;600;700&display=swap');")
     st.markdown(
-        f'<style>{hide_header_css} .stApp {{{bg_style} color:#e8e4f0; font-family:"Inter",sans-serif;}}{raw_css}</style>',
+        f'<style>{font_import}{hide_header_css} .stApp {{{bg_style} color:#e8e4f0; font-family:"Inter",sans-serif;}}{raw_css}</style>',
         unsafe_allow_html=True)
 
 def render_header(logo_path: str = "kepek/logo2.png") -> None:
@@ -393,8 +397,8 @@ def _render_model_card_locked(fid, model_name, icon, color, badge_text, credit_c
 
 # ── Tippelési meccs kártya (fő) ──
 
-def render_tipping_match_card(fx, res, comp_pick, is_tipped, form_key, on_submit,
-                               prof, save_profile_func, predictor=None, algo="Poisson (Matematikai)") -> None:
+def render_tipping_match_card(fx, res, is_tipped, form_key, on_submit,
+                               prof, save_profile_func, predictor=None) -> None:
     """
     Teljes tippelési egység egy meccshez:
     fejléc (logók, VS, dátum) → modell kártyák 4 oszlopban → tippelési form.
@@ -504,16 +508,16 @@ def render_tipping_match_card(fx, res, comp_pick, is_tipped, form_key, on_submit
         st.markdown("<br>", unsafe_allow_html=True)
 
     # ── Ha már tippelt ──
-    if is_tipped:
-        st.markdown("""
-        <div style="background:linear-gradient(160deg,rgba(46,204,113,0.08),rgba(39,174,96,0.04));
-                    border:1px solid rgba(46,204,113,0.35);border-left:4px solid #2ecc71;
-                    border-radius:16px;padding:18px 22px;display:flex;align-items:center;gap:14px;margin-bottom:16px;">
-            <div style="font-size:28px;">✅</div>
-            <div>
-                <div style="font-family:'Space Grotesk',sans-serif;font-size:15px;font-weight:700;color:#2ecc71;margin-bottom:2px;">Tipp rögzítve!</div>
-                <div style="font-size:12px;color:#7dcea0;">Erre a meccsre már leadtál tippet. A részleteket a <b>Profil & Napló</b> fülön találod.</div>
-            </div>
+    # Napi pontosságú zárás: a fixture-ök nem tartalmaznak kezdési időt, ezért a meccsnap
+    # már zárt (különben egy már lejátszott meccsre is lehetne tippelni, és a kiértékelő azonnal pontot adna).
+    is_closed = str(fx.get("date", ""))[:10] <= dt.date.today().isoformat()
+    if is_tipped or is_closed:
+        if is_closed:
+            st.markdown("""
+            <div style="background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.15);
+                    border-left:4px solid #7766aa;border-radius:16px;padding:18px 22px;margin-bottom:16px;">
+            <div style="font-family:'Space Grotesk',sans-serif;font-size:15px;font-weight:700;color:#c8b8ff;">🔒 Mérkőzés lezárva</div>
+            <div style="font-size:12px;color:#9988bb;">A tippelés a mérkőzés napja előtt zárul, a mérkőzés napján már nem lehet tippet leadni.</div>
         </div>
         """, unsafe_allow_html=True)
         return
@@ -590,12 +594,12 @@ def render_tipping_match_card(fx, res, comp_pick, is_tipped, form_key, on_submit
             auto_btts    = "Igen" if (hg > 0 and ag > 0) else "Nem"
             on_submit(auto_outcome, f"{hg}-{ag}", auto_btts)
 
-        # Rárakjuk az on_click-et a gombra, az if submitted: blokk pedig teljesen eltűnik
+        # A tipp rögzítése az on_click callbackben történik
         st.form_submit_button("🎯  Tipp rögzítése", use_container_width=True, on_click=handle_submit)
         st.markdown('</div>', unsafe_allow_html=True)
 
 # ══════════════════════════════════════════════════════════════════════════════
-# Kiszervezett UI segédfüggvények (app.py-ból áthelyezve)
+# UI segédfüggvények
 # ══════════════════════════════════════════════════════════════════════════════
 
 def render_tipped_badge(is_tipped: bool, small: bool = False, is_past: bool = False) -> str:
@@ -713,7 +717,6 @@ def render_history_entry(h: dict, na_safe_fn) -> None:
     score      = na_safe_fn(h.get("score_tip"),    "") or "—"
     btts       = na_safe_fn(h.get("btts_tip"),     "") or "—"
     real       = na_safe_fn(h.get("real_result"),  "Még nincs lejátszva")
-    # ÚJ: Valós végeredmény lekérése
     real_score = na_safe_fn(h.get("real_score"),   "")
     
     try:    cr_earned = int(h.get("credits_earned") or 0)
@@ -745,7 +748,7 @@ def render_history_entry(h: dict, na_safe_fn) -> None:
                     if cr_earned else "")
 
     notes_html = ""
-    for note in ["🎯 Pontos eredmény!", "🤝 BTTS eltalálva!"]:
+    for note in ["🎯 Pontos végeredmény!", "🤝 BTTS eltalálva!"]:
         if note in status:
             notes_html += (f'<span class="history-badge" style="background:rgba(0,206,201,0.15);'
                            f'border:1px solid rgba(0,206,201,0.35);color:#00cec9;">{note}</span>')
@@ -755,7 +758,7 @@ def render_history_entry(h: dict, na_safe_fn) -> None:
     status_span = (f'<span class="history-badge" style="background:{sbg};border:1px solid {sbc};color:{ac};">'
                    f'{sl}</span>')
 
-    # ÚJ: A tippelt és a valós pontszámok összeállítása
+    # Tippelt és valós pontszám egy sorban
     score_html = f'<span style="color:#c8b8ff;font-weight:700;">{score}</span>'
     if real_score:
         score_html += f' <span style="color:#7766aa;margin:0 4px;">|</span> <span style="color:{rc};font-weight:700;">{real_score}</span>'
@@ -772,7 +775,6 @@ def render_history_entry(h: dict, na_safe_fn) -> None:
         f'<div style="display:flex;flex-wrap:wrap;gap:20px;font-size:13px;">'
         f'<div><div style="font-size:10px;color:#554488;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;">Tipped</div>{user_chip}</div>'
         f'<div><div style="font-size:10px;color:#554488;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;">Gép tippje</div>{comp_chip}</div>'
-        # A fejléc frissítése Eredmény (Tipp | Valós) feliratra
         f'<div><div style="font-size:10px;color:#554488;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;">Eredmény (Tipp | Valós)</div>'
         f'{score_html}</div>'
         f'<div><div style="font-size:10px;color:#554488;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;">BTTS</div>'
@@ -788,10 +790,9 @@ def pts_badge(pts: int, result: dict | None = None, btts_tip: str = "") -> str:
     Pont-badge HTML – inline styles, competition és history nézetekhez egyaránt.
  
     Prioritás: exact_score > kimenetel (≥3 pt) > BTTS (≥1 pt) > 0 pont.
-    GK bónusz badge szándékosan eltávolítva (gk_bonus flag mindig False).
  
     Args:
-        pts:      Megszerzett pontok száma (0–5).
+        pts:      Megszerzett pontok száma (0–6).
         result:   calculate_points() által visszaadott dict (opcionális).
                   Ha megvan, az exact_score flag alapján dönt, nem pontszám-küszöb alapján.
         btts_tip: A BTTS tipp értéke ("Igen" / "Nem"), csak BTTS-badge esetén jelenik meg.
