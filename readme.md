@@ -63,7 +63,7 @@ A szoftver egy többszintű hibrid predikciós motort használ a pontosság maxi
 1. **Poisson-modell (Dixon-Coles korrekcióval):** Exponenciálisan súlyozott idősíkon számolja ki a csapatok támadó- és védőerejét, különös tekintettel az alacsony gólszámú (0-0, 1-1, 1-0, 0-1) mérkőzések torzításainak javítására.
 2. **Elo-menedzser:** Folyamatosan frissülő relatív erőszámot vezet a csapatok aktuális minősége alapján (a feljutó csapatok automatikus baseline igazítást kapnak).
 3. **Logisztikus Regresszió:** A gördülő statisztikák (forma, lövéspontosság különbségei, xG-generálás) alapján határozza meg a kimenetelek alap-valószínűségét.
-4. **XGBoost & LightGBM Ensemble:** Szigorúan regularizált, kalibrált osztályozó modell, amely a bonyolultabb, nemlineáris összefüggéseket és a történelmi döntetlenhajlamot tanulja meg az adatokból.
+4. **XGBoost:** Szigorúan regularizált, kalibrált osztályozó modell, amely a bonyolultabb, nemlineáris összefüggéseket tanulja meg az adatokból.
 
 ---
 
