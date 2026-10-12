@@ -23,8 +23,8 @@ st.set_page_config(page_title="Premier League · Predikciós Rendszer", page_ico
                    layout="wide", initial_sidebar_state="collapsed")
 inject_css()
 
-MEROZESEK_FAJL = "data/fixtures_2627.json"
-KIMENETELEK = {'H': 'Hazai győzelem', 'D': 'Döntetlen', 'A': 'Vendég győzelem'}
+MATCHES_FILE = "data/fixtures_2627.json"
+OUTCOMES= {'H': 'Hazai győzelem', 'D': 'Döntetlen', 'A': 'Vendég győzelem'}
 
 
 def _load_admin_password() -> str:
@@ -42,12 +42,12 @@ _ADMIN_PW = _load_admin_password()
 
 # ── DB + Predictor (cache_resource = singleton) 
 @st.cache_resource
-def adatbazis_lekerese(): return DataLayer()
+def database_query(): return DataLayer()
 @st.cache_resource
-def elorejelzo_lekerese(): return PredictionEngine(adatbazis_lekerese())
+def predictor_query(): return PredictionEngine(database_query())
 
-db        = adatbazis_lekerese()
-predictor = elorejelzo_lekerese()
+db        = database_query()
+predictor = predictor_query()
 
 AUTO_REFRESH_HOURS   = 6
 AUTO_REFRESH_SECONDS = AUTO_REFRESH_HOURS * 3600
@@ -195,11 +195,11 @@ def _season_slug(date_iso: str) -> str:
 def _load_upcoming_fixtures(team_mapping_items: tuple) -> tuple[list, str]:
     team_mapping = dict(team_mapping_items)
     
-    if not os.path.exists(MEROZESEK_FAJL):
+    if not os.path.exists(MATCHES_FILE):
         return [], "Fájl nem található"
     
     try:
-        with open(MEROZESEK_FAJL, encoding='utf-8') as f:
+        with open(MATCHES_FILE, encoding='utf-8') as f:
             data = json.load(f)
         raw_fixtures = data if isinstance(data, list) else data.get('fixtures', [])
 
@@ -486,7 +486,7 @@ def _evaluate_pending_tips():
                 "is_result": True,
                 "home_goals": int(_row["FTHG"]),
                 "away_goals": int(_row["FTAG"]),
-                "result": KIMENETELEK.get(str(_row["FTR"]), ""),
+                "result": OUTCOMES.get(str(_row["FTR"]), ""),
             }
             done_map.setdefault((_home,   _away,   _date), _entry)
             done_map.setdefault((_home_m, _away_m, _date), {**_entry, "home": _home_m, "away": _away_m})
@@ -532,7 +532,7 @@ def _evaluate_pending_tips():
         if not fx: continue
 
         _raw_result  = fx['result']
-        actual       = KIMENETELEK.get(_raw_result, _raw_result)
+        actual       = OUTCOMES.get(_raw_result, _raw_result)
         actual_score = f"{fx['home_goals']}-{fx['away_goals']}"
         try:
             actual_btts = "Igen" if (int(fx['home_goals']) > 0 and int(fx['away_goals']) > 0) else "Nem"

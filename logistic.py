@@ -1,15 +1,10 @@
 """
 logistic.py – Logisztikus regressziós modell Premier League meccsekhez.
 
-8 feature:
-  1-2. xG-támadás vs. védelem különbség (hazai, vendég)
-  3-4. Forma különbség, lövéspontosság különbség
-  5.   Poisson lambda különbség (home_exp - away_exp)
-  6.   Elo-rating különbség
-  7.   xG-korszak jelző (0 = 2017 előtt: 2010–13 xG nélkül, 2014–16 visszaszámolt xG; 1 = 2017+ live tracking)
-  8.   Döntetlenhajlam (draw_tendency)
+Kizárólag a 2 legtisztább, legerősebb aggregált mutatóra épít (a nyers statisztikák duplikációjának elkerülése végett):
+  1. Poisson lambda különbség (home_exp - away_exp)
+  2. Elo-rating különbség
 """
-
 import os
 import logging
 import numpy as np
@@ -29,7 +24,7 @@ MODEL_DIR      = os.path.join(BASE_DIR, "saved")
 MODEL_PATH     = os.path.join(MODEL_DIR, "logistic_model.pkl")
 SCALER_PATH    = os.path.join(MODEL_DIR, "logistic_scaler.pkl")
 RESULT_MAP     = {"H": 0, "D": 1, "A": 2}
-LOGISTIC_C     = 0.1   # erős L2 regularizáció
+LOGISTIC_C     = 0.01   # Nagyon erős L2 regularizáció
 
 
 class LogisticModel:
@@ -230,9 +225,8 @@ class LogisticModel:
             a_acc          = a_stats["shots_on_target"] / (a_stats["shots"] + 0.1)
             acc_diff       = h_acc - a_acc
 
+           
             # lambda_diff: Poisson várható gólkülönbség (home_exp - away_exp).
-            # A hibrid a Poissont súlyként is használja, ezért részleges körkörösség van:
-            # a feature egyetlen skalár, a többi 7 feature pedig a Poissontól független.
             p_res = self.poisson.calculate(home_team, away_team, season=season, up_to_date=date)
             lambda_diff = (p_res["home_exp"] - p_res["away_exp"]) if p_res else 0.0
 
@@ -241,13 +235,8 @@ class LogisticModel:
             else:
                 elo_diff = self.elo_mgr.get_rating(home_team, date) - self.elo_mgr.get_rating(away_team, date)
 
-            # 2014–2016 közötti Understat xG értékek utólag visszaszámoltak, más skálán vannak
-            # mint a 2017+ live tracking adatok – a modell tanulja meg a szisztematikus eltérést
-            xg_era = 1.0 if int(season[:4]) >= 2017 else 0.0
-
-            draw_tend = self.stats_calc.get_draw_tendency(self.db, home_team, away_team, date)
-
-            row = [att_def_diff_h, att_def_diff_a, form_diff, acc_diff, lambda_diff, elo_diff, xg_era, draw_tend]
+        
+            row = [lambda_diff, elo_diff]
             return row if np.all(np.isfinite(row)) else None
 
         except Exception as e:

@@ -1,24 +1,21 @@
 """
 xgboost.py – Regularizált XGBoost modell Premier League meccsekhez.
 
-19 feature (a sorrendet a FEATURE_NAMES rögzíti, a POI_COLS a Poisson 1X2 valószínűségekre mutat):
-  0-1.   xG-támadás vs. védelem különbség (hazai, vendég)
-  2-3.   Forma különbség, lövéspontosság különbség
-  4.     Poisson lambda különbség (home_exp - away_exp)
-  5.     Elo-rating különbség
-  6-7.   Poisson várható gólok (hazai, vendég)
-  8-13.  Hazai / vendég xG-támadás, xG-védekezés, forma (nyers profilok)
-  14-16. Poisson 1X2 valószínűségek
-  17.    xG-korszak jelző (0 = 2017 előtt, 1 = 2017+ live tracking)
-  18.    Bayes-simított döntetlenhajlam (draw_tendency)
+12 feature (a POI_COLS a Poisson 1X2 valószínűségekre mutat [8, 9, 10]):
+  1-2.   xG-támadás vs. védelem különbség (hazai, vendég)
+  3-4.   Forma különbség (pontok alapján) és Lövéspontosság különbség
+  5.     Poisson lambda különbség (home_exp - away_exp)
+  6.     Elo-rating különbség
+  7-8.   Poisson várható gólok (hazai, vendég)
+  9-11.  Poisson 1X2 valószínűségek (hazai, döntetlen, vendég)
+  12.    Bayes-simított döntetlenhajlam (draw_tendency)
 
 Modell és validáció:
-  - XGBoost (hist, max_depth=2, min_child_weight=40, L1/L2 regularizáció)
+  - XGBoost (hist, max_depth=2, min_child_weight=20, L1/L2 regularizáció)
   - Exponenciális időbeli súlyozás (HALF_LIFE = 1500 meccs)
   - 1-paraméteres Temperature Scaling kalibráció (65-80% validációs szeleten)
   - Idősoros felosztás: 0-65% Train | 65-80% Val + TempScaling | 80-90% Hibrid OOS | 90-100% érintetlen Test
   - walk_forward_predict(): expanding-window OOS predikciók a hibrid-keverés illesztéséhez
-
 """
 
 import os
@@ -51,7 +48,7 @@ TEST_RATIO       = 0.90
 HALF_LIFE        = 1500 
 
 
-POI_COLS = [14, 15, 16]
+POI_COLS = [8, 9, 10]
 
 MIN_TEMPERATURE   = 1.12   
 
@@ -64,7 +61,7 @@ DEFAULT_XGB_PARAMS = {
     "tree_method":       "hist",
     "reg_alpha":         3.0,
     "reg_lambda":        10.0,
-    "min_child_weight":  40,
+    "min_child_weight":  20,
     "subsample":         0.70,
     "colsample_bytree":  0.75,
     "colsample_bylevel": 0.75,
@@ -215,16 +212,9 @@ class XGBoostModel:
             elo_diff,
             h_exp,
             a_exp,
-            h_stats["xg_gen"],
-            h_stats["xg_con"],
-            a_stats["xg_gen"],
-            a_stats["xg_con"],
-            h_stats["points"],
-            a_stats["points"],
             p_h,
             p_d,
             p_a,
-            xg_era,
             draw_tend,
         ]
         return [float(v) if (v is not None and np.isfinite(v)) else 0.0 for v in raw]
