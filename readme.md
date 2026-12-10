@@ -4,9 +4,6 @@ Automatizált, adatvezérelt webalkalmazás az angol **Premier League** mérkőz
 
 > 🎓 A projekt a **Széchenyi István Egyetem** Gazdaságinformatikus BSc szakán készült **szakdolgozat** gyakorlati része (2026): *Prediktív modell fejlesztése az angol Premier League mérkőzéseinek előrejelzéséhez*.
 
-<!-- Tegyél ide egy képernyőképet vagy GIF-et, pl.: -->
-<!-- ![Tippjáték](docs/tippjatek.png) -->
-
 ---
 
 ## ✨ Fő funkciók
@@ -94,7 +91,6 @@ A csapatnevek egységesítése (`TEAM_NAME_MAPPING`), a dátumok normalizálása
 └── requirements.txt
 ```
 
-> Ellenőrizd, hogy a fájlnevek egyeznek a repóval.
 
 ---
 
