@@ -1,18 +1,4 @@
-⚽ Premier League Predikciós Rendszer
-
-Egy fejlett, adatvezérelt webes alkalmazás a **Premier League** mérkőzéseinek előrejelzésére és elemzésére. A rendszer matematikai és gépi tanulási modellek hibrid ötvözetével számítja ki a hazai/döntetlen/vendég kimenetelek valószínűségét, a pontos végeredményeket, valamint a "mindkét csapat lő gólt" (BTTS) piacot.
-
----
-
-## 🛠️ Telepítés és Beállítás
-
-Kövesd az alábbi lépéseket a projekt helyi futtatásához Windows környezetben:
-
-### 1. Virtuális környezet létrehozása és aktiválása
-Nyiss egy terminált a projekt gyökérmappájában, majd hozd létre és kapcsold be a védett Python környezetet:
-
-```powershell
-# Virtuális környezet létrehozása
+⚽ Premier League Predikciós RendszerAdatvezérelt Python és Streamlit webalkalmazás az angol Premier League mérkőzéseinek előrejelzésére és elemzésére, szakdolgozati projektként megvalósítva. A rendszer statisztikai modelleket és gépi tanulási algoritmusokat ötvöz egy hibrid predikciós motorban, amely kiszámolja a kimenetelek (1X2) valószínűségeit, a várható eredményeket és a BTTS (Both Teams to Score) esélyeit, mindezt pedig egy Ember vs. Gép tippjáték-felületen jeleníti meg.   ✨ Főbb jellemzőkAutomatizált adatcsővezeték (DuckDB): beágyazott, oszlopalapú DuckDB adatbázis football-data.org, football-data.co.uk és Understat (xG) forrásokkal, csapatnév-egységesítéssel, tranzakciós írással és tartalék megoldásokkalGyors, szivárgásmentes jellemzőképzés: memóriabeli gyorsítótár (RollingStatsCache) időablakos mozgóátlagokkal és szigorúan a mérkőzés dátuma előtti adatokkalHibrid predikciós motor: Dixon–Coles korrigált Poisson-modell, dinamikus Elo-értékszámítás, Logisztikus regresszió és hőmérséklet-kalibrált XGBoost, SLSQP optimalizálással súlyozvaHáttérfrissítés és gamifikált felület: aszinkron háttérszál az adatfrissítéshez/újratanításhoz, kredites modellfeloldással, XP/szintlépéssel, tabellával, H2H elemzővel és tippnaplóval   📊 Eredmények áttekintése (614 mérkőzéses teszthalmaz)Időrendi (walk-forward) validáció és súlyillesztés után a végső, érintetlen teszthalmazon az alábbi eredmények születtek:   ModellLog LossBrier ScorePontosságPoisson (Dixon–Coles)1,01500,203049,51%XGBoost (kalibrált)1,00600,200851,47%Logisztikus regresszió1,00210,200451,14%Hibrid motor (SLSQP)1,00170,200351,63%   Optimalizált hibrid súlyok: ~73,5% Logisztikus regresszió, ~23,3% Poisson, ~3,2% XGBoost — ami jól mutatja, hogy a zajos futballadatok mellett a letisztult, hosszú távú erőviszonyokra építő megközelítés adta a legstabilabb alapot.🛠️ Telepítés és beállítás1. Virtuális környezet létrehozása és aktiválásaPowerShell# Virtuális környezet létrehozása
 python -m venv venv
 
 # Szkriptek futtatásának engedélyezése (ha a PowerShell letiltaná)
@@ -20,53 +6,7 @@ Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope Process
 
 # Aktiválás Windows rendszeren
 .\venv\Scripts\activate
-```
-*Sikeres aktiválás után a parancssor elején megnyílik a `(venv)` felirat.*
-
-### 2. A szükséges függőségek telepítése
-A projekthez szükséges összes külső könyvtár verziója a `requirements.txt` fájlba van konfigurálva. Telepítsd őket az alábbi paranccsal:
-
-```powershell
-pip install -r requirements.txt
-```
-
----
-
-## 🧠 Első lépés: Adatbázis inicializálás és Modell tanítás (Kötelező)
-
-Mielőtt elindítanád a webes felületet, **első alkalommal le kell futtatni az adatszinkronizációs és modell-tanítási folyamatot**. Ez a modul letölti az elmúlt több mint 10 szezon történelmi adatait, szinkronizálja az Understat xG (várható gólok) mutatóit, felépíti az Elo-történelmet, optimalizálja a prediktív ML modelleket, és lementi a súlyokat a merevlemezre.
-
-Futtasd a következő parancsot az aktív virtuális környezetben:
-```powershell
-python -c "from database import DataLayer; db=DataLayer(); db.update_data(force=True); from predictor import PredictionEngine; pe=PredictionEngine(db); pe.optimize_hybrid_weights()"
-```
-
-*(Megjegyzés: Ha rendelkezel különálló `train_all.py` vagy `bajnok_tanito.py` fájllal a modellek tanításához, akkor a fenti parancs helyett azt is futtathatod: `python train_all.py`)*
-
----
-
-## 🚀 Az Alkalmazás Elindítása
-
-Miután a modellek betanítása sikeresen befejeződött, a **Streamlit** alapú grafikus kezelőfelületet az alábbi paranccsal indíthatod el:
-
-```powershell
-streamlit run app.py
-```
-
-A parancs lefutása után a rendszer **automatikusan megnyitja** az alapértelmezett böngésződet a `http://localhost:8501` címen.
-
----
-
-## 📊 A Rendszer Felépítése és Architektúrája
-
-A szoftver egy többszintű hibrid predikciós motort használ a pontosság maximalizálása érdekében:
-1. **Poisson-modell (Dixon-Coles korrekcióval):** Exponenciálisan súlyozott idősíkon számolja ki a csapatok támadó- és védőerejét, különös tekintettel az alacsony gólszámú (0-0, 1-1, 1-0, 0-1) mérkőzések torzításainak javítására.
-2. **Elo-menedzser:** Folyamatosan frissülő relatív erőszámot vezet a csapatok aktuális minősége alapján (a feljutó csapatok automatikus baseline igazítást kapnak).
-3. **Logisztikus Regresszió:** A gördülő statisztikák (forma, lövéspontosság különbségei, xG-generálás) alapján határozza meg a kimenetelek alap-valószínűségét.
-4. **XGBoost:** Szigorúan regularizált, kalibrált osztályozó modell, amely a bonyolultabb, nemlineáris összefüggéseket tanulja meg az adatokból.
-
----
-
-## 🔒 Admin Felület
-
-Az alkalmazás beépített háttér-automatizmussal rendelkezik (6 óránkénti auto-adatfrissítés), de a Sidebar alján található **🔐 Admin felületen** a `admin123` jelszó beírásával manuálisan is kényszeríthető a gyors adatfrissítés, a modellek teljes újratanítása, vagy a hibrid súlyok optimalizálása.
+Sikeres aktiválás után a parancssor elején megjelenik a (venv) felirat.2. Függőségek telepítésePowerShellpip install -r requirements.txt
+3. Környezeti változók (opcionális)Ha használsz football-data.org API-kulcsot vagy adminjelszót, állítsd be őket környezeti változóban / secrets fájlban (ha nincs beállítva adminjelszó, az admin műveletek le vannak tiltva).   🧠 Első lépés: Adatbázis inicializálás és modelltanításA webes felület indítása előtt futtasd le az adatbetöltést, a jellemzőképzést és a súlyoptimalizálást:PowerShellpython -c "from database import DataLayer; db=DataLayer(); db.update_data(force=True); from predictor import PredictionEngine; pe=PredictionEngine(db); pe.optimize_hybrid_weights()"
+🚀 Az alkalmazás elindításaPowerShellstreamlit run app.py
+A parancs lefutása után a felület a http://localhost:8501 címen érhető el.
