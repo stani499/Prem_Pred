@@ -146,4 +146,4 @@ Oktatási és portfólió célú projekt. Az előrejelzések valószínűségi b
 ## 👤 Szerző
 
 **Stanka Gergő Balázs** – Gazdaságinformatikus BSc, Széchenyi István Egyetem
-[GitHub](https://github.com/...) · [LinkedIn](https://linkedin.com/in/...) · stanka.gergo@gmail.com
+[GitHub](https://github.com/...) · [LinkedIn](https://linkedin.com/in/...) ·
