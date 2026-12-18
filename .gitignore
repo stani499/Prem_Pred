@@ -1,14 +1,20 @@
-# Virtuális környezet venv/
-# Python Gyorsítótár 
+# Virtuális környezetek
+venv/
+.venv/
+.venv_test/
+
+# Python gyorsítótár
 __pycache__/
 *.py[cod]
+*.log
 
-#Adatbázisok és helyi adatfájlok
+# Adatbázisok és helyi adatfájlok
 *.sqlite3
 *.db
 data/
 output/
 exports/
 
-# Streamlit konfigurációk
-.streamlit/
+# Titkos / helyi konfigurációk
+.env
+.streamlit/secrets.toml
