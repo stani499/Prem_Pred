@@ -1,0 +1,28 @@
+{
+  "test_size": 614,
+  "weights": {
+    "w_xgb": 0.0324,
+    "w_log": 0.7346,
+    "w_poi": 0.2329
+  },
+  "poisson": {
+    "log_loss": 1.015,
+    "brier_avg": 0.203,
+    "accuracy": 0.4951
+  },
+  "logistic": {
+    "log_loss": 1.0021,
+    "brier_avg": 0.2004,
+    "accuracy": 0.5114
+  },
+  "xgboost": {
+    "log_loss": 1.006,
+    "brier_avg": 0.2008,
+    "accuracy": 0.5147
+  },
+  "hybrid": {
+    "log_loss": 1.0017,
+    "brier_avg": 0.2003,
+    "accuracy": 0.5163
+  }
+}
