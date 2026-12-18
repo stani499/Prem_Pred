@@ -8,11 +8,7 @@ streamlit==1.56.0
 
 understatapi==0.7.1
 
-lightgbm==4.7.0
-
 xgboost==3.4.1
-
-optuna
 
 scipy
 
