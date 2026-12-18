@@ -1,20 +1,23 @@
-# Virtuális környezetek
-venv/
-.venv/
-.venv_test/
-
-# Python gyorsítótár
+# Python
 __pycache__/
 *.py[cod]
-*.log
+*$py.class
+.venv/
+venv/
+*.egg-info/
 
-# Adatbázisok és helyi adatfájlok
-*.sqlite3
+# DuckDB / SQLite / WAL
 *.db
-data/
-output/
-exports/
+*.db-wal
+*.db-shm
+*.wal
+data/*.db*
 
-# Titkos / helyi konfigurációk
+# Env & secrets
 .env
-.streamlit/secrets.toml
+.env.*
+*secrets*.json
+
+# OS / IDE
+.DS_Store
+Thumbs.db
